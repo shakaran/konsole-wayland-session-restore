@@ -1,8 +1,26 @@
+<div align="center">
+
 # Konsole Wayland Session Restore
 
-[![CI](https://github.com/shakaran/konsole-wayland-session-restore/actions/workflows/ci.yml/badge.svg)](https://github.com/shakaran/konsole-wayland-session-restore/actions/workflows/ci.yml)
+**Save and restore KDE Konsole windows, open tabs, active tab selection, custom titles, profiles, working directories, virtual environments (`venv` / `conda`), scrollback text, and active AI CLI / `ssh` / `tmux` / `zellij` sessions on KDE Plasma 6 + Wayland.**
 
-Save and restore KDE Konsole windows, open tabs, active tab selection, custom tab titles, profiles, working directories, virtual environments (`venv` / `conda`), scrollback text, and active AI CLI / `ssh` / interactive commands across reboots and logouts on **KDE Plasma 6 + Wayland**.
+[![CI](https://github.com/shakaran/konsole-wayland-session-restore/actions/workflows/ci.yml/badge.svg)](https://github.com/shakaran/konsole-wayland-session-restore/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/shakaran/konsole-wayland-session-restore?sort=semver&color=3daee9&label=release)](https://github.com/shakaran/konsole-wayland-session-restore/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/shakaran/konsole-wayland-session-restore/total?color=3daee9&label=downloads)](https://github.com/shakaran/konsole-wayland-session-restore/releases)
+[![License: MIT](https://img.shields.io/github/license/shakaran/konsole-wayland-session-restore?color=3daee9)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/shakaran/konsole-wayland-session-restore?color=3daee9)](https://github.com/shakaran/konsole-wayland-session-restore/stargazers)
+![Platform](https://img.shields.io/badge/platform-Linux%20(Plasma%206%20Wayland)-3daee9)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![KDE](https://img.shields.io/badge/KDE-Plasma%206-1D99F3?logo=kde&logoColor=white)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shakaran)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/shakaran)
+[![Wise](https://img.shields.io/badge/Wise-donate-9FE870?logo=wise&logoColor=163300)](https://wise.com/pay/me/angelg1148)
+
+<br/>
+
+<img src="docs/img/banner.jpg" width="820" alt="Konsole Wayland Session Restore"/>
+
+</div>
 
 ## Why this exists
 

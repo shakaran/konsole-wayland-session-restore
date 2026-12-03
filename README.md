@@ -50,6 +50,19 @@ Additionally, Konsole 25+ disables security-sensitive D-Bus methods (`Session.se
 
 ## Installation
 
+### Option 1: Debian / Ubuntu (`.deb` from Releases)
+
+Download the latest `.deb` from the [Releases](https://github.com/shakaran/konsole-wayland-session-restore/releases/latest) page and install it:
+
+```bash
+sudo apt install ./konsole-wayland-session-restore_*_all.deb
+kwriteconfig6 --file konsolerc --group KonsoleWindow --key UseSingleInstance true
+systemctl --user daemon-reload
+systemctl --user enable --now konsole-session-save.timer konsole-session-restore.service
+```
+
+### Option 2: From source
+
 ```bash
 git clone https://github.com/shakaran/konsole-wayland-session-restore.git
 cd konsole-wayland-session-restore

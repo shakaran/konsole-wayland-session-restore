@@ -19,6 +19,6 @@ jobs:
       - name: Lint with ruff
         run: ruff check konsole-save konsole-load konsole-tab-init tests/
       - name: Syntax check shell scripts
-        run: bash -n install.sh uninstall.sh konsole-session-picker
+        run: bash -n install.sh uninstall.sh konsole-session-picker packaging/build-deb.sh
       - name: Run unit tests
         run: pytest -v

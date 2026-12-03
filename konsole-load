@@ -14,7 +14,7 @@ import time
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
 SESSIONS_DIR = os.path.expanduser("~/.local/state/konsole-sessions")
 SCROLLBACK_DIR = os.path.expanduser("~/.local/state/konsole-scrollback")
-TAB_INIT = os.path.expanduser("~/.local/bin/konsole-tab-init")
+TAB_INIT = shutil.which("konsole-tab-init") or os.path.expanduser("~/.local/bin/konsole-tab-init")
 CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
 KONSOLERC = os.path.expanduser("~/.config/konsolerc")
 KSMSERVERRC = os.path.expanduser("~/.config/ksmserverrc")

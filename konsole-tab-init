@@ -1,23 +1,50 @@
 #!/usr/bin/env python3
-"""Initialize a restored Konsole tab with saved scrollback text and optional command."""
+"""Initialize a restored Konsole tab with scrollback text, venv, and optional command."""
 
+import argparse
 import os
 import subprocess
 import sys
 
 
-def main() -> int:
-    scrollback_file = sys.argv[1] if len(sys.argv) > 1 else ""
-    saved_at = sys.argv[2] if len(sys.argv) > 2 else ""
-    cmd = sys.argv[3:] if len(sys.argv) > 3 else []
+def activate_env(venv_path: str, conda_prefix: str) -> None:
+    path_parts = os.environ.get("PATH", "").split(os.pathsep) if os.environ.get("PATH") else []
+    if venv_path and os.path.isdir(venv_path):
+        os.environ["VIRTUAL_ENV"] = venv_path
+        vbin = os.path.join(venv_path, "bin")
+        if os.path.isdir(vbin) and vbin not in path_parts:
+            path_parts.insert(0, vbin)
+    if conda_prefix and os.path.isdir(conda_prefix):
+        os.environ["CONDA_PREFIX"] = conda_prefix
+        cbin = os.path.join(conda_prefix, "bin")
+        if os.path.isdir(cbin) and cbin not in path_parts:
+            path_parts.insert(0, cbin)
+    if path_parts:
+        os.environ["PATH"] = os.pathsep.join(path_parts)
 
-    if scrollback_file and os.path.isfile(scrollback_file):
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Initialize a restored Konsole tab.")
+    parser.add_argument("--scrollback", default="", help="Path to saved scrollback text file.")
+    parser.add_argument("--saved-at", default="", help="Timestamp of the saved session.")
+    parser.add_argument("--venv", default="", help="VIRTUAL_ENV path to reactivate.")
+    parser.add_argument("--conda-prefix", default="", help="CONDA_PREFIX path to reactivate.")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="Optional command to run.")
+    args = parser.parse_args()
+
+    cmd = args.command
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+
+    activate_env(args.venv, args.conda_prefix)
+
+    if args.scrollback and os.path.isfile(args.scrollback):
         try:
-            with open(scrollback_file, "r", encoding="utf-8", errors="replace") as fh:
+            with open(args.scrollback, "r", encoding="utf-8", errors="replace") as fh:
                 content = fh.read().rstrip("\n")
             if content:
                 print(content)
-                label = f"Restored session ({saved_at})" if saved_at else "Restored session"
+                label = f"Restored session ({args.saved_at})" if args.saved_at else "Restored session"
                 print(f"\n\033[90m--- {label} ---\033[0m\n")
         except Exception:
             pass

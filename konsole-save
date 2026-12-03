@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Save all open KDE Konsole windows, tabs, working directories, scrollback, and commands."""
+"""Save all open KDE Konsole windows, tabs, working directories, scrollback, venv, and commands."""
 
+import argparse
 import glob
 import json
 import os
@@ -12,18 +13,28 @@ import tempfile
 from datetime import datetime, timezone
 
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
-BACKUP_FILE = os.path.expanduser("~/.local/state/konsole-session.json.bak")
+SESSIONS_DIR = os.path.expanduser("~/.local/state/konsole-sessions")
 SCROLLBACK_DIR = os.path.expanduser("~/.local/state/konsole-scrollback")
 CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
 
 DEFAULT_CONFIG = {
     "save_scrollback": True,
     "max_scrollback_lines": 2000,
-    "restore_commands": ["agy", "claude", "claude-work", "codex", "htop", "btop", "top"],
+    "restore_commands": ["agy", "claude", "claude-work", "codex", "ssh", "mosh", "htop", "btop", "top"],
     "default_tab_titles": ["Default", "Integrado", "Built-in"],
 }
 
 UUID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
+NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def resolve_paths(name: str | None) -> tuple[str, str, str]:
+    if not name:
+        return STATE_FILE, f"{STATE_FILE}.bak", SCROLLBACK_DIR
+    if not NAME_RE.match(name):
+        raise ValueError(f"Invalid snapshot name '{name}'. Use only letters, digits, '-' or '_'.")
+    state_file = os.path.join(SESSIONS_DIR, f"{name}.json")
+    return state_file, f"{state_file}.bak", os.path.join(SCROLLBACK_DIR, name)
 
 
 def load_config(config_path: str = CONFIG_FILE) -> dict:
@@ -89,6 +100,28 @@ def read_cmdline(pid: int) -> list[str]:
         return [arg.decode("utf-8", "replace") for arg in raw.split(b"\x00") if arg]
     except Exception:
         return []
+
+
+def read_env_vars(pid_str: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    try:
+        pid = int(pid_str)
+        if pid <= 0:
+            return result
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            raw = fh.read()
+        for entry in raw.split(b"\x00"):
+            if b"=" not in entry:
+                continue
+            key, val = entry.split(b"=", 1)
+            k = key.decode("utf-8", "replace")
+            if k in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+                v = val.decode("utf-8", "replace")
+                if v and os.path.isdir(v):
+                    result[k] = v
+    except Exception:
+        pass
+    return result
 
 
 def find_open_jsonl_uuid(pid: int, path_hint: str) -> str | None:
@@ -206,9 +239,9 @@ def parse_resume_command(
             return ["codex", "resume", uid]
         return ["codex", "resume", "--last"]
 
-    # Other configured interactive commands (e.g. htop, btop, nvim)
+    # SSH / Mosh / other configured interactive commands
     if exe in allowed:
-        return args
+        return [exe, *args[1:]]
 
     return []
 
@@ -277,7 +310,7 @@ def prune_scrollback(active_files: set[str], scrollback_dir: str = SCROLLBACK_DI
                 pass
 
 
-def collect_state(cfg: dict) -> tuple[list[dict], set[str]]:
+def collect_state(cfg: dict, scrollback_dir: str = SCROLLBACK_DIR) -> tuple[list[dict], set[str]]:
     windows = []
     active_scrollback_files: set[str] = set()
     save_sb = bool(cfg.get("save_scrollback", True))
@@ -321,10 +354,13 @@ def collect_state(cfg: dict) -> tuple[list[dict], set[str]]:
                     active_index = tab_idx
 
                 cwd = get_cwd(pid)
+                env_vars = read_env_vars(pid)
                 command = detect_resume_command(pid, fgpid, cwd, restore_commands=restore_commands)
                 scrollback_file = ""
                 if save_sb:
-                    scrollback_file = save_scrollback(svc, sp, win_idx, tab_idx, max_lines=max_sb_lines)
+                    scrollback_file = save_scrollback(
+                        svc, sp, win_idx, tab_idx, max_lines=max_sb_lines, scrollback_dir=scrollback_dir
+                    )
                     if scrollback_file:
                         active_scrollback_files.add(scrollback_file)
 
@@ -337,6 +373,10 @@ def collect_state(cfg: dict) -> tuple[list[dict], set[str]]:
                     tab_entry["command"] = command
                 if scrollback_file:
                     tab_entry["scrollback_file"] = scrollback_file
+                if "VIRTUAL_ENV" in env_vars:
+                    tab_entry["venv"] = env_vars["VIRTUAL_ENV"]
+                if "CONDA_PREFIX" in env_vars:
+                    tab_entry["conda_prefix"] = env_vars["CONDA_PREFIX"]
 
                 tabs.append(tab_entry)
 
@@ -363,27 +403,37 @@ def should_skip_overwrite(state_file: str, marker: str) -> bool:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Save open Konsole windows and tabs.")
+    parser.add_argument("--name", help="Save to a named snapshot instead of the default session.")
+    args = parser.parse_args()
+
+    try:
+        state_file, backup_file, scrollback_dir = resolve_paths(args.name)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
     cfg = load_config()
-    windows, active_scrollback_files = collect_state(cfg)
+    windows, active_scrollback_files = collect_state(cfg, scrollback_dir=scrollback_dir)
     if not windows:
         return 0
 
-    if should_skip_overwrite(STATE_FILE, marker_path()):
+    if not args.name and should_skip_overwrite(state_file, marker_path()):
         return 0
 
     new_tab_count = sum(len(w["tabs"]) for w in windows)
-    if os.path.isfile(STATE_FILE):
+    if os.path.isfile(state_file):
         try:
-            with open(STATE_FILE, "r", encoding="utf-8") as fh:
+            with open(state_file, "r", encoding="utf-8") as fh:
                 old_tab_count = count_tabs(json.load(fh))
             if old_tab_count > new_tab_count:
-                shutil.copy2(STATE_FILE, BACKUP_FILE)
+                shutil.copy2(state_file, backup_file)
         except Exception:
             pass
 
-    prune_scrollback(active_scrollback_files)
+    prune_scrollback(active_scrollback_files, scrollback_dir=scrollback_dir)
 
-    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    os.makedirs(os.path.dirname(state_file), exist_ok=True)
     payload = {
         "version": 2,
         "saved_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
@@ -391,13 +441,13 @@ def main() -> int:
     }
 
     fd, tmp_path = tempfile.mkstemp(
-        prefix="konsole-session-", suffix=".json", dir=os.path.dirname(STATE_FILE)
+        prefix="konsole-session-", suffix=".json", dir=os.path.dirname(state_file)
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
-        os.replace(tmp_path, STATE_FILE)
+        os.replace(tmp_path, state_file)
     except Exception:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)

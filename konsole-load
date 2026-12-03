@@ -1,18 +1,31 @@
 #!/usr/bin/env python3
-"""Restore saved KDE Konsole windows, tabs, active tab, titles, scrollback, and commands."""
+"""Restore saved KDE Konsole windows, tabs, active tab, titles, scrollback, venv, and commands."""
 
 import argparse
+import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
+SESSIONS_DIR = os.path.expanduser("~/.local/state/konsole-sessions")
 TAB_INIT = os.path.expanduser("~/.local/bin/konsole-tab-init")
 CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
+KONSOLERC = os.path.expanduser("~/.config/konsolerc")
 DEFAULT_TITLES = {"Default", "Integrado", "Built-in"}
+NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def resolve_state_file(name: str | None) -> str:
+    if not name:
+        return STATE_FILE
+    if not NAME_RE.match(name):
+        raise ValueError(f"Invalid snapshot name '{name}'. Use only letters, digits, '-' or '_'.")
+    return os.path.join(SESSIONS_DIR, f"{name}.json")
 
 
 def load_default_titles(config_path: str = CONFIG_FILE) -> set[str]:
@@ -117,6 +130,8 @@ def build_konsole_cmd(
     cwd = safe_dir(tab.get("cwd", ""))
     prof = tab.get("profile", "")
     scrollback = tab.get("scrollback_file", "")
+    venv = tab.get("venv", "")
+    conda_prefix = tab.get("conda_prefix", "")
     resume_cmd = tab.get("command", [])
 
     cmd = ["konsole"]
@@ -128,7 +143,20 @@ def build_konsole_cmd(
     if prof and prof in valid_profiles:
         cmd.extend(["--profile", prof])
 
-    cmd.extend(["-e", tab_init_path, scrollback, saved_at, *resume_cmd])
+    init_args = [tab_init_path]
+    if scrollback:
+        init_args.extend(["--scrollback", scrollback])
+    if saved_at:
+        init_args.extend(["--saved-at", saved_at])
+    if venv:
+        init_args.extend(["--venv", venv])
+    if conda_prefix:
+        init_args.extend(["--conda-prefix", conda_prefix])
+    if resume_cmd:
+        init_args.append("--")
+        init_args.extend(resume_cmd)
+
+    cmd.extend(["-e", *init_args])
     return cmd
 
 
@@ -205,17 +233,126 @@ def launch_tab_and_track(
     return new_svc, new_win, first_sid
 
 
+def summarize_state_file(path: str) -> dict | None:
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        windows = data.get("windows", [])
+        tabs = [t for w in windows for t in w.get("tabs", [])]
+        return {
+            "saved_at": data.get("saved_at", "unknown"),
+            "windows": len(windows),
+            "tabs": len(tabs),
+            "commands": sum(1 for t in tabs if t.get("command")),
+            "venvs": sum(1 for t in tabs if t.get("venv") or t.get("conda_prefix")),
+        }
+    except Exception:
+        return None
+
+
+def list_snapshots() -> int:
+    default_info = summarize_state_file(STATE_FILE)
+    if default_info:
+        print(
+            f"default: {default_info['windows']} window(s), {default_info['tabs']} tab(s), "
+            f"saved at {default_info['saved_at']}"
+        )
+    else:
+        print("default: (not saved)")
+
+    if os.path.isdir(SESSIONS_DIR):
+        for path in sorted(glob.glob(os.path.join(SESSIONS_DIR, "*.json"))):
+            name = os.path.splitext(os.path.basename(path))[0]
+            info = summarize_state_file(path)
+            if info:
+                print(
+                    f"{name}: {info['windows']} window(s), {info['tabs']} tab(s), "
+                    f"saved at {info['saved_at']}"
+                )
+    return 0
+
+
+def check_systemd_unit(unit: str) -> str:
+    try:
+        out = subprocess.check_output(
+            ["systemctl", "--user", "is-active", unit],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).strip()
+        return out
+    except subprocess.CalledProcessError as exc:
+        return (exc.output or "inactive").strip()
+    except Exception:
+        return "unavailable"
+
+
+def is_single_instance_enabled(konsolerc_path: str = KONSOLERC) -> bool:
+    if not os.path.isfile(konsolerc_path):
+        return False
+    try:
+        with open(konsolerc_path, "r", encoding="utf-8", errors="replace") as fh:
+            return "UseSingleInstance=true" in fh.read()
+    except Exception:
+        return False
+
+
+def run_status_doctor() -> int:
+    print("== Konsole Wayland Session Restore Status ==")
+    info = summarize_state_file(STATE_FILE)
+    if info:
+        print(
+            f"State file: {STATE_FILE}\n"
+            f"  Saved at : {info['saved_at']}\n"
+            f"  Layout   : {info['windows']} window(s), {info['tabs']} tab(s), "
+            f"{info['commands']} command(s), {info['venvs']} env(s)"
+        )
+    else:
+        print(f"State file: {STATE_FILE} (missing)")
+
+    print("\n== Health Checks ==")
+    print(f"  qdbus6                    : {shutil.which('qdbus6') or 'MISSING'}")
+    print(f"  konsole                   : {shutil.which('konsole') or 'MISSING'}")
+    print(f"  konsole-tab-init          : {TAB_INIT if os.access(TAB_INIT, os.X_OK) else 'MISSING'}")
+    print(f"  konsolerc SingleInstance  : {'enabled' if is_single_instance_enabled() else 'disabled'}")
+    print(f"  konsole-session-save.timer: {check_systemd_unit('konsole-session-save.timer')}")
+    print(f"  konsole-session-restore   : {check_systemd_unit('konsole-session-restore.service')}")
+    print(f"  Boot restore marker       : {'present' if os.path.exists(marker_path()) else 'absent'}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Restore saved Konsole session.")
     parser.add_argument("--force", action="store_true", help="Open saved windows even if Konsole already has tabs.")
+    parser.add_argument("--name", help="Restore a named snapshot instead of the default session.")
+    parser.add_argument("--list", action="store_true", help="List saved default and named snapshots.")
+    parser.add_argument("--status", "--doctor", action="store_true", help="Show saved session summary and health checks.")
     args = parser.parse_args()
 
+    if args.list:
+        return list_snapshots()
+    if args.status:
+        return run_status_doctor()
+
     try:
-        if not os.path.isfile(STATE_FILE):
+        state_file = resolve_state_file(args.name)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    force_open = args.force or bool(args.name)
+
+    try:
+        if not os.path.isfile(state_file):
+            if args.name:
+                print(f"Snapshot '{args.name}' not found at {state_file}", file=sys.stderr)
+                return 1
             return 0
 
         try:
-            with open(STATE_FILE, "r", encoding="utf-8") as fh:
+            with open(state_file, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
         except Exception:
             return 1
@@ -226,10 +363,10 @@ def main() -> int:
             return 0
 
         default_titles = load_default_titles()
-        services = get_konsole_services() if args.force else wait_for_plasma_konsole()
+        services = get_konsole_services() if force_open else wait_for_plasma_konsole()
 
         existing_win: tuple[str, str] | None = None
-        if services and not args.force:
+        if services and not force_open:
             all_wins = [(svc, win) for svc in services for win in get_windows(svc)]
             if len(all_wins) > 1:
                 return 0
@@ -259,7 +396,7 @@ def main() -> int:
             else:
                 target_svc, target_win = None, None
                 first_is_new_tab = False
-                first_separate = win_idx > 0 or args.force
+                first_separate = win_idx > 0 or force_open
 
             cmd0 = build_konsole_cmd(
                 tabs[0],
@@ -308,7 +445,8 @@ def main() -> int:
 
         return 0
     finally:
-        write_marker()
+        if not args.name:
+            write_marker()
 
 
 if __name__ == "__main__":

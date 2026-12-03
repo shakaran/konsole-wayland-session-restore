@@ -1,6 +1,8 @@
 # Konsole Wayland Session Restore
 
-Save and restore KDE Konsole windows, open tabs, active tab selection, custom tab titles, profiles, working directories, scrollback text, and active AI CLI / interactive commands across reboots and logouts on **KDE Plasma 6 + Wayland**.
+[![CI](https://github.com/shakaran/konsole-wayland-session-restore/actions/workflows/ci.yml/badge.svg)](https://github.com/shakaran/konsole-wayland-session-restore/actions/workflows/ci.yml)
+
+Save and restore KDE Konsole windows, open tabs, active tab selection, custom tab titles, profiles, working directories, virtual environments (`venv` / `conda`), scrollback text, and active AI CLI / `ssh` / interactive commands across reboots and logouts on **KDE Plasma 6 + Wayland**.
 
 ## Why this exists
 
@@ -65,11 +67,19 @@ Create `~/.config/konsole-session-restore.json` to override defaults:
 # Save current Konsole windows and tabs immediately
 konsole-save
 
+# Save or load a named workspace snapshot
+konsole-save --name work
+konsole-load --name work
+konsole-load --list
+
 # Restore saved session (skips if Konsole already has multiple tabs/windows open)
 konsole-load
 
 # Force opening saved windows even if tabs are already open
 konsole-load --force
+
+# Show saved session summary and health checks
+konsole-load --status
 ```
 
 ### Example state file (`~/.local/state/konsole-session.json`)

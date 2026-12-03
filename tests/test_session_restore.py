@@ -1,8 +1,11 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -19,6 +22,7 @@ def load_script(name: str):
 
 konsole_save = load_script("konsole-save")
 konsole_load = load_script("konsole-load")
+konsole_tab_init = load_script("konsole-tab-init")
 
 
 def test_parse_resume_command_agy():
@@ -39,6 +43,16 @@ def test_parse_resume_command_claude_and_codex(tmp_path):
     ) == ["codex", "resume", uid]
 
 
+def test_parse_resume_command_ssh_and_mosh():
+    assert konsole_save.parse_resume_command(["/usr/bin/ssh", "-p", "2222", "user@host"], "/tmp") == [
+        "ssh",
+        "-p",
+        "2222",
+        "user@host",
+    ]
+    assert konsole_save.parse_resume_command(["mosh", "user@host"], "/tmp") == ["mosh", "user@host"]
+
+
 def test_latest_codex_uuid_for_cwd(tmp_path):
     sess_dir = tmp_path / "2026" / "12" / "03"
     sess_dir.mkdir(parents=True)
@@ -53,6 +67,18 @@ def test_latest_codex_uuid_for_cwd(tmp_path):
 def test_parse_resume_command_generic_and_ignored():
     assert konsole_save.parse_resume_command(["htop", "-u", "user"], "/tmp") == ["htop", "-u", "user"]
     assert konsole_save.parse_resume_command(["bash"], "/tmp") == []
+
+
+def test_resolve_paths_and_snapshot_validation():
+    sf, bak, sb = konsole_save.resolve_paths("work-1")
+    assert sf.endswith("konsole-sessions/work-1.json")
+    assert bak.endswith("konsole-sessions/work-1.json.bak")
+    assert sb.endswith("konsole-scrollback/work-1")
+
+    with pytest.raises(ValueError):
+        konsole_save.resolve_paths("../bad")
+    with pytest.raises(ValueError):
+        konsole_load.resolve_state_file("bad name")
 
 
 def test_should_skip_overwrite(tmp_path):
@@ -91,13 +117,15 @@ def test_load_config_override(tmp_path):
     assert cfg["max_scrollback_lines"] == 500
     assert cfg["save_scrollback"] is False
     assert "codex" in cfg["restore_commands"]
+    assert "ssh" in cfg["restore_commands"]
 
 
-def test_build_konsole_cmd(tmp_path):
+def test_build_konsole_cmd_with_venv(tmp_path):
     tab = {
         "cwd": str(tmp_path),
         "profile": "MyProfile",
         "scrollback_file": "/tmp/sb.txt",
+        "venv": "/tmp/myvenv",
         "command": ["htop"],
     }
     cmd = konsole_load.build_konsole_cmd(
@@ -116,10 +144,24 @@ def test_build_konsole_cmd(tmp_path):
         "MyProfile",
         "-e",
         "/usr/local/bin/konsole-tab-init",
+        "--scrollback",
         "/tmp/sb.txt",
+        "--saved-at",
         "2026-12-03T12:00:00+00:00",
+        "--venv",
+        "/tmp/myvenv",
+        "--",
         "htop",
     ]
+
+
+def test_activate_env(tmp_path, monkeypatch):
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    konsole_tab_init.activate_env(str(venv), "")
+    assert os.environ["VIRTUAL_ENV"] == str(venv)
+    assert os.environ["PATH"].startswith(str(venv / "bin") + os.pathsep)
 
 
 def test_maybe_set_title_skips_defaults():
@@ -129,3 +171,27 @@ def test_maybe_set_title_skips_defaults():
 
         konsole_load.maybe_set_title("svc", "1", {"title": "API Server", "profile": "Integrado"}, {"Integrado"})
         m_qdbus.assert_called_once_with("svc", "/Sessions/1", "org.kde.konsole.Session.setTitle", "0", "API Server")
+
+
+def test_summarize_and_single_instance(tmp_path):
+    state = tmp_path / "state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "saved_at": "2026-12-03T14:00:00+01:00",
+                "windows": [{"tabs": [{"cwd": "/tmp", "command": ["htop"], "venv": "/v"}]}],
+            }
+        )
+    )
+    summary = konsole_load.summarize_state_file(str(state))
+    assert summary == {
+        "saved_at": "2026-12-03T14:00:00+01:00",
+        "windows": 1,
+        "tabs": 1,
+        "commands": 1,
+        "venvs": 1,
+    }
+
+    konsolerc = tmp_path / "konsolerc"
+    konsolerc.write_text("[KonsoleWindow]\nUseSingleInstance=true\n")
+    assert konsole_load.is_single_instance_enabled(str(konsolerc)) is True

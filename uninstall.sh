@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BIN_DIR="${HOME}/.local/bin"
+SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
+
+systemctl --user disable --now konsole-session-save.timer konsole-session-restore.service 2>/dev/null || true
+
+rm -f "${SYSTEMD_USER_DIR}/konsole-session-save.service" \
+      "${SYSTEMD_USER_DIR}/konsole-session-save.timer" \
+      "${SYSTEMD_USER_DIR}/konsole-session-restore.service" \
+      "${BIN_DIR}/konsole-save" \
+      "${BIN_DIR}/konsole-load"
+
+systemctl --user daemon-reload
+
+echo "Uninstalled konsole-wayland-session-restore."
+echo "Note: ~/.local/state/konsole-session.json was preserved."

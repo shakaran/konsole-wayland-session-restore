@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Save all open KDE Konsole windows, tabs, working directories, and profiles."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
+
+
+def qdbus(*args: str) -> str:
+    return subprocess.check_output(
+        ["qdbus6", *args],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    ).strip()
+
+
+def get_konsole_services() -> list[str]:
+    try:
+        out = qdbus()
+    except Exception:
+        return []
+    services = []
+    for line in out.splitlines():
+        svc = line.strip()
+        if re.match(r"^org\.kde\.konsole(-[0-9]+)?$", svc):
+            services.append(svc)
+    return sorted(services)
+
+
+def get_cwd(pid_str: str) -> str:
+    try:
+        pid = int(pid_str)
+        if pid > 0:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+            if os.path.isdir(cwd):
+                return cwd
+    except Exception:
+        pass
+    return os.path.expanduser("~")
+
+
+def collect_state() -> list[dict]:
+    windows = []
+    for svc in get_konsole_services():
+        try:
+            paths = qdbus(svc).splitlines()
+        except Exception:
+            continue
+
+        win_paths = sorted(
+            [p.strip() for p in paths if re.match(r"^/Windows/[0-9]+$", p.strip())],
+            key=lambda p: int(p.split("/")[-1]),
+        )
+
+        for win_path in win_paths:
+            try:
+                raw_sessions = qdbus(svc, win_path, "org.kde.konsole.Window.sessionList")
+                session_ids = [s for s in raw_sessions.split() if s.isdigit()]
+                current_sid = qdbus(svc, win_path, "org.kde.konsole.Window.currentSession")
+            except Exception:
+                continue
+
+            tabs = []
+            active_index = 0
+            for idx, sid in enumerate(session_ids):
+                sp = f"/Sessions/{sid}"
+                try:
+                    pid = qdbus(svc, sp, "org.kde.konsole.Session.processId")
+                    profile = qdbus(svc, sp, "org.kde.konsole.Session.profile")
+                    title = qdbus(svc, sp, "org.kde.konsole.Session.title", "0")
+                except Exception:
+                    continue
+
+                if sid == current_sid:
+                    active_index = len(tabs)
+
+                tabs.append(
+                    {
+                        "cwd": get_cwd(pid),
+                        "profile": profile,
+                        "title": title,
+                    }
+                )
+
+            if tabs:
+                windows.append(
+                    {
+                        "active_tab": active_index,
+                        "tabs": tabs,
+                    }
+                )
+    return windows
+
+
+def main() -> int:
+    windows = collect_state()
+    if not windows:
+        # Never overwrite an existing saved session with an empty one
+        # (e.g. if Konsole is already closed during shutdown).
+        return 0
+
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    payload = {
+        "version": 1,
+        "saved_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "windows": windows,
+    }
+
+    fd, tmp_path = tempfile.mkstemp(
+        prefix="konsole-session-", suffix=".json", dir=os.path.dirname(STATE_FILE)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(tmp_path, STATE_FILE)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

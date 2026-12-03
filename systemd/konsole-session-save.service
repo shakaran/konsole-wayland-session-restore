@@ -1,0 +1,7 @@
+[Unit]
+Description=Save open Konsole tabs and working directories
+ConditionEnvironment=DBUS_SESSION_BUS_ADDRESS
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/konsole-save

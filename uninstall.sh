@@ -10,9 +10,10 @@ rm -f "${SYSTEMD_USER_DIR}/konsole-session-save.service" \
       "${SYSTEMD_USER_DIR}/konsole-session-save.timer" \
       "${SYSTEMD_USER_DIR}/konsole-session-restore.service" \
       "${BIN_DIR}/konsole-save" \
-      "${BIN_DIR}/konsole-load"
+      "${BIN_DIR}/konsole-load" \
+      "${BIN_DIR}/konsole-tab-init"
 
 systemctl --user daemon-reload
 
 echo "Uninstalled konsole-wayland-session-restore."
-echo "Note: ~/.local/state/konsole-session.json was preserved."
+echo "Note: ~/.local/state/konsole-session.json and ~/.local/state/konsole-scrollback/ were preserved."

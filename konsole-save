@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Save all open KDE Konsole windows, tabs, working directories, and profiles."""
+"""Save all open KDE Konsole windows, tabs, working directories, scrollback, and AI CLI sessions."""
 
+import glob
 import json
 import os
 import re
@@ -12,6 +13,10 @@ from datetime import datetime, timezone
 
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
 BACKUP_FILE = os.path.expanduser("~/.local/state/konsole-session.json.bak")
+SCROLLBACK_DIR = os.path.expanduser("~/.local/state/konsole-scrollback")
+MAX_SCROLLBACK_LINES = 2000
+
+UUID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
 
 
 def marker_path() -> str:
@@ -57,6 +62,128 @@ def get_cwd(pid_str: str) -> str:
     return os.path.expanduser("~")
 
 
+def read_cmdline(pid: int) -> list[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            raw = fh.read()
+        return [arg.decode("utf-8", "replace") for arg in raw.split(b"\x00") if arg]
+    except Exception:
+        return []
+
+
+def find_open_jsonl_uuid(pid: int, path_hint: str) -> str | None:
+    fd_dir = f"/proc/{pid}/fd"
+    try:
+        for entry in os.listdir(fd_dir):
+            try:
+                target = os.readlink(os.path.join(fd_dir, entry))
+                if path_hint in target and target.endswith(".jsonl"):
+                    m = UUID_RE.search(os.path.basename(target))
+                    if m:
+                        return m.group(1)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def encode_claude_project_dir(cwd: str) -> str:
+    return cwd.replace("/", "-")
+
+
+def latest_claude_uuid(base_dir: str, cwd: str) -> str | None:
+    proj_dir = os.path.join(os.path.expanduser(base_dir), "projects", encode_claude_project_dir(cwd))
+    if not os.path.isdir(proj_dir):
+        return None
+    files = glob.glob(os.path.join(proj_dir, "*.jsonl"))
+    if not files:
+        return None
+    newest = max(files, key=os.path.getmtime)
+    m = UUID_RE.search(os.path.basename(newest))
+    return m.group(1) if m else None
+
+
+def detect_resume_command(shell_pid_str: str, fg_pid_str: str, cwd: str) -> list[str]:
+    try:
+        shell_pid = int(shell_pid_str)
+        fg_pid = int(fg_pid_str)
+    except Exception:
+        return []
+
+    if fg_pid <= 0 or fg_pid == shell_pid:
+        return []
+
+    args = read_cmdline(fg_pid)
+    if not args:
+        return []
+
+    exe = os.path.basename(args[0])
+    joined = " ".join(args)
+
+    # Antigravity CLI (agy)
+    if exe == "agy" or "/agy" in args[0]:
+        for arg in args:
+            if arg.startswith("--conversation="):
+                return ["agy", arg]
+        return ["agy", "--continue"]
+
+    # Claude Code / claude-work
+    if "claude-work" in joined:
+        for i, arg in enumerate(args):
+            if arg in ("--resume", "-r") and i + 1 < len(args):
+                return ["claude-work", "--resume", args[i + 1]]
+        uid = find_open_jsonl_uuid(fg_pid, ".claude-work") or latest_claude_uuid("~/.claude-work", cwd)
+        if uid:
+            return ["claude-work", "--resume", uid]
+        return ["claude-work", "--continue"]
+
+    if exe == "claude" or "/.local/share/claude/" in args[0] or "claude" == exe:
+        for i, arg in enumerate(args):
+            if arg in ("--resume", "-r") and i + 1 < len(args):
+                return ["claude", "--resume", args[i + 1]]
+        uid = find_open_jsonl_uuid(fg_pid, ".claude") or latest_claude_uuid("~/.claude", cwd)
+        if uid:
+            return ["claude", "--resume", uid]
+        return ["claude", "--continue"]
+
+    # OpenAI Codex CLI
+    if exe == "codex" or "/codex" in args[0]:
+        for i, arg in enumerate(args):
+            if arg == "resume" and i + 1 < len(args) and UUID_RE.search(args[i + 1]):
+                return ["codex", "resume", args[i + 1]]
+        uid = find_open_jsonl_uuid(fg_pid, ".codex")
+        if uid:
+            return ["codex", "resume", uid]
+        return ["codex", "resume", "--last"]
+
+    return []
+
+
+def save_scrollback(svc: str, session_path: str, win_idx: int, tab_idx: int) -> str:
+    try:
+        text = subprocess.check_output(
+            ["qdbus6", svc, session_path, "org.kde.konsole.Session.getAllDisplayedText", "true"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except Exception:
+        return ""
+
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    if len(lines) > MAX_SCROLLBACK_LINES:
+        lines = lines[-MAX_SCROLLBACK_LINES:]
+
+    os.makedirs(SCROLLBACK_DIR, exist_ok=True)
+    out_path = os.path.join(SCROLLBACK_DIR, f"w{win_idx}-t{tab_idx}.txt")
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return out_path
+
+
 def collect_state() -> list[dict]:
     windows = []
     for svc in get_konsole_services():
@@ -71,6 +198,7 @@ def collect_state() -> list[dict]:
         )
 
         for win_path in win_paths:
+            win_idx = len(windows)
             try:
                 raw_sessions = qdbus(svc, win_path, "org.kde.konsole.Window.sessionList")
                 session_ids = [s for s in raw_sessions.split() if s.isdigit()]
@@ -81,24 +209,34 @@ def collect_state() -> list[dict]:
             tabs = []
             active_index = 0
             for sid in session_ids:
+                tab_idx = len(tabs)
                 sp = f"/Sessions/{sid}"
                 try:
                     pid = qdbus(svc, sp, "org.kde.konsole.Session.processId")
+                    fgpid = qdbus(svc, sp, "org.kde.konsole.Session.foregroundProcessId")
                     profile = qdbus(svc, sp, "org.kde.konsole.Session.profile")
                     title = qdbus(svc, sp, "org.kde.konsole.Session.title", "0")
                 except Exception:
                     continue
 
                 if sid == current_sid:
-                    active_index = len(tabs)
+                    active_index = tab_idx
 
-                tabs.append(
-                    {
-                        "cwd": get_cwd(pid),
-                        "profile": profile,
-                        "title": title,
-                    }
-                )
+                cwd = get_cwd(pid)
+                command = detect_resume_command(pid, fgpid, cwd)
+                scrollback_file = save_scrollback(svc, sp, win_idx, tab_idx)
+
+                tab_entry = {
+                    "cwd": cwd,
+                    "profile": profile,
+                    "title": title,
+                }
+                if command:
+                    tab_entry["command"] = command
+                if scrollback_file:
+                    tab_entry["scrollback_file"] = scrollback_file
+
+                tabs.append(tab_entry)
 
             if tabs:
                 windows.append(
@@ -113,8 +251,6 @@ def collect_state() -> list[dict]:
 def main() -> int:
     windows = collect_state()
     if not windows:
-        # Never overwrite an existing saved session with an empty one
-        # (e.g. if Konsole is already closed during shutdown).
         return 0
 
     new_tab_count = sum(len(w["tabs"]) for w in windows)
@@ -127,7 +263,6 @@ def main() -> int:
         except Exception:
             old_tab_count = 0
 
-        # Do not overwrite a saved multi-tab session before konsole-load has run on this boot.
         if old_tab_count > 1 and not os.path.exists(marker_path()):
             return 0
 
@@ -139,7 +274,7 @@ def main() -> int:
 
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     payload = {
-        "version": 1,
+        "version": 2,
         "saved_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "windows": windows,
     }

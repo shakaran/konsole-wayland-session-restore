@@ -25,7 +25,7 @@ def main() -> int:
     if cmd:
         print(f"\033[90m[Restoring command: {' '.join(cmd)}]\033[0m")
         try:
-            subprocess.run(cmd)
+            subprocess.run(cmd, check=False)
         except KeyboardInterrupt:
             pass
         except Exception as exc:

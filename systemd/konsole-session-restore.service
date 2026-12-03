@@ -1,7 +1,6 @@
 [Unit]
 Description=Restore Konsole tabs on login and save on logout
 After=plasma-workspace.target xdg-desktop-autostart.target
-PartOf=graphical-session.target
 ConditionEnvironment=DBUS_SESSION_BUS_ADDRESS
 
 [Service]
@@ -12,4 +11,4 @@ ExecStop=%h/.local/bin/konsole-save
 TimeoutStopSec=10s
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=default.target

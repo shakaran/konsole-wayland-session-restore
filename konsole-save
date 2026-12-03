@@ -4,12 +4,23 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
 
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
+BACKUP_FILE = os.path.expanduser("~/.local/state/konsole-session.json.bak")
+
+
+def marker_path() -> str:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(runtime_dir, "konsole-session-restored")
+
+
+def count_tabs(data: dict) -> int:
+    return sum(len(w.get("tabs", [])) for w in data.get("windows", []))
 
 
 def qdbus(*args: str) -> str:
@@ -69,7 +80,7 @@ def collect_state() -> list[dict]:
 
             tabs = []
             active_index = 0
-            for idx, sid in enumerate(session_ids):
+            for sid in session_ids:
                 sp = f"/Sessions/{sid}"
                 try:
                     pid = qdbus(svc, sp, "org.kde.konsole.Session.processId")
@@ -105,6 +116,26 @@ def main() -> int:
         # Never overwrite an existing saved session with an empty one
         # (e.g. if Konsole is already closed during shutdown).
         return 0
+
+    new_tab_count = sum(len(w["tabs"]) for w in windows)
+
+    if os.path.isfile(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as fh:
+                existing = json.load(fh)
+            old_tab_count = count_tabs(existing)
+        except Exception:
+            old_tab_count = 0
+
+        # Do not overwrite a saved multi-tab session before konsole-load has run on this boot.
+        if old_tab_count > 1 and not os.path.exists(marker_path()):
+            return 0
+
+        if old_tab_count > new_tab_count:
+            try:
+                shutil.copy2(STATE_FILE, BACKUP_FILE)
+            except Exception:
+                pass
 
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     payload = {

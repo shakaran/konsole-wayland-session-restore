@@ -13,6 +13,21 @@ import time
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
 
 
+def marker_path() -> str:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(runtime_dir, "konsole-session-restored")
+
+
+def write_marker() -> None:
+    try:
+        path = marker_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("1\n")
+    except Exception:
+        pass
+
+
 def qdbus(*args: str) -> str:
     return subprocess.check_output(
         ["qdbus6", *args],
@@ -43,6 +58,16 @@ def get_windows(svc: str) -> list[str]:
         [p.strip() for p in paths if re.match(r"^/Windows/[0-9]+$", p.strip())],
         key=lambda p: int(p.split("/")[-1]),
     )
+
+
+def wait_for_plasma_konsole(timeout_s: float = 3.0) -> list[str]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        services = get_konsole_services()
+        if services and any(get_windows(s) for s in services):
+            return services
+        time.sleep(0.2)
+    return get_konsole_services()
 
 
 def wait_for_new_window(before: set[tuple[str, str]], timeout_s: float = 15.0) -> tuple[str, str] | None:
@@ -106,7 +131,6 @@ def populate_existing_window(svc: str, win: str, win_data: dict) -> None:
     if existing_sessions:
         first_sid = existing_sessions[0]
         first_cwd = safe_dir(tabs[0].get("cwd", ""))
-        # Move the initial tab to its saved directory
         try:
             qdbus(
                 svc,
@@ -145,59 +169,62 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Open saved windows even if Konsole already has tabs.")
     args = parser.parse_args()
 
-    if not os.path.isfile(STATE_FILE):
-        return 0
-
     try:
-        with open(STATE_FILE, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception:
-        return 1
-
-    windows = data.get("windows", [])
-    if not windows:
-        return 0
-
-    services = get_konsole_services()
-
-    # Check if Plasma session restore already opened a single blank Konsole window.
-    reuse_first = None
-    if services and not args.force:
-        all_wins = [(svc, win) for svc in services for win in get_windows(svc)]
-        if len(all_wins) == 1:
-            svc, win = all_wins[0]
-            slist = qdbus(svc, win, "org.kde.konsole.Window.sessionList").split()
-            if len(slist) <= 1:
-                reuse_first = (svc, win)
-            else:
-                # User already has multiple tabs open; do not duplicate on auto-start.
-                return 0
-        elif len(all_wins) > 1:
+        if not os.path.isfile(STATE_FILE):
             return 0
 
-    for idx, win_data in enumerate(windows):
-        tabs = win_data.get("tabs", [])
-        if not tabs:
-            continue
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            return 1
 
-        if idx == 0 and reuse_first is not None:
-            svc, win = reuse_first
-            populate_existing_window(svc, win, win_data)
-        else:
-            first_cwd = safe_dir(tabs[0].get("cwd", ""))
-            first_prof = tabs[0].get("profile", "")
-            valid_profiles: set[str] = set()
-            if services:
-                w0 = get_windows(services[0])
-                if w0:
-                    valid_profiles = get_valid_profiles(services[0], w0[0])
-            res = launch_konsole_window(first_cwd, first_prof, valid_profiles)
-            if res is None:
+        windows = data.get("windows", [])
+        if not windows:
+            return 0
+
+        services = get_konsole_services() if args.force else wait_for_plasma_konsole()
+
+        # Check if Plasma session restore already opened a single blank Konsole window.
+        reuse_first = None
+        if services and not args.force:
+            all_wins = [(svc, win) for svc in services for win in get_windows(svc)]
+            if len(all_wins) == 1:
+                svc, win = all_wins[0]
+                slist = qdbus(svc, win, "org.kde.konsole.Window.sessionList").split()
+                if len(slist) <= 1:
+                    reuse_first = (svc, win)
+                else:
+                    # User already has multiple tabs open; do not duplicate on auto-start.
+                    return 0
+            elif len(all_wins) > 1:
+                return 0
+
+        for idx, win_data in enumerate(windows):
+            tabs = win_data.get("tabs", [])
+            if not tabs:
                 continue
-            svc, win = res
-            populate_existing_window(svc, win, win_data)
 
-    return 0
+            if idx == 0 and reuse_first is not None:
+                svc, win = reuse_first
+                populate_existing_window(svc, win, win_data)
+            else:
+                first_cwd = safe_dir(tabs[0].get("cwd", ""))
+                first_prof = tabs[0].get("profile", "")
+                valid_profiles: set[str] = set()
+                if services:
+                    w0 = get_windows(services[0])
+                    if w0:
+                        valid_profiles = get_valid_profiles(services[0], w0[0])
+                res = launch_konsole_window(first_cwd, first_prof, valid_profiles)
+                if res is None:
+                    continue
+                svc, win = res
+                populate_existing_window(svc, win, win_data)
+
+        return 0
+    finally:
+        write_marker()
 
 
 if __name__ == "__main__":

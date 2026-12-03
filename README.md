@@ -35,13 +35,15 @@ Additionally, Konsole 25+ disables security-sensitive D-Bus methods (`Session.se
 ```bash
 git clone https://github.com/shakaran/konsole-wayland-session-restore.git
 cd konsole-wayland-session-restore
-./install.sh
+./install.sh --exclude-plasma
 ```
 
 What `install.sh` does:
-- Installs `konsole-save`, `konsole-load`, and `konsole-tab-init` into `~/.local/bin/`
+- Installs `konsole-save`, `konsole-load`, `konsole-tab-init`, and `konsole-session-picker` into `~/.local/bin/`
+- Installs `konsole-session-restore.desktop` into `~/.local/share/applications/` (for KRunner / Plasma launcher)
 - Installs systemd user units into `~/.config/systemd/user/`
 - Enables `UseSingleInstance=true` under `[KonsoleWindow]` in `~/.config/konsolerc` (takes effect on next Konsole launch)
+- With `--exclude-plasma`, sets `excludeApps=konsole` in `~/.config/ksmserverrc` so Plasma does not spawn an extra blank Konsole tab on login
 - Enables and starts `konsole-session-save.timer` and `konsole-session-restore.service`
 
 Make sure `~/.local/bin` is in your `PATH` if you want to run `konsole-save` or `konsole-load` manually.
@@ -71,6 +73,13 @@ konsole-save
 konsole-save --name work
 konsole-load --name work
 konsole-load --list
+konsole-load --delete work
+
+# Preview what would be restored without opening Konsole
+konsole-load --dry-run
+
+# Interactive GUI/TUI snapshot picker (also available in KRunner as "Konsole Session Restore")
+konsole-session-picker
 
 # Restore saved session (skips if Konsole already has multiple tabs/windows open)
 konsole-load

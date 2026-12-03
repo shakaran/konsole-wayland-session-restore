@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Konsole Session Restore
+Comment=Pick and restore a saved Konsole Wayland session snapshot
+Exec=konsole-session-picker
+Icon=utilities-terminal
+Terminal=false
+Categories=System;Utility;
+Keywords=konsole;session;restore;snapshot;terminal;

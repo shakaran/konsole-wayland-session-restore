@@ -21,6 +21,8 @@ package() {
   install -Dm755 konsole-save "${pkgdir}/usr/bin/konsole-save"
   install -Dm755 konsole-load "${pkgdir}/usr/bin/konsole-load"
   install -Dm755 konsole-tab-init "${pkgdir}/usr/bin/konsole-tab-init"
+  install -Dm755 konsole-session-picker "${pkgdir}/usr/bin/konsole-session-picker"
+  install -Dm644 konsole-session-restore.desktop "${pkgdir}/usr/share/applications/konsole-session-restore.desktop"
   install -Dm644 systemd/konsole-session-save.service "${pkgdir}/usr/lib/systemd/user/konsole-session-save.service"
   install -Dm644 systemd/konsole-session-save.timer "${pkgdir}/usr/lib/systemd/user/konsole-session-save.timer"
   install -Dm644 systemd/konsole-session-restore.service "${pkgdir}/usr/lib/systemd/user/konsole-session-restore.service"

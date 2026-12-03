@@ -20,7 +20,7 @@ CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
 DEFAULT_CONFIG = {
     "save_scrollback": True,
     "max_scrollback_lines": 2000,
-    "restore_commands": ["agy", "claude", "claude-work", "codex", "ssh", "mosh", "htop", "btop", "top"],
+    "restore_commands": ["agy", "claude", "claude-work", "codex", "tmux", "zellij", "ssh", "mosh", "htop", "btop", "top"],
     "default_tab_titles": ["Default", "Integrado", "Built-in"],
 }
 
@@ -186,6 +186,44 @@ def latest_codex_uuid_for_cwd(cwd: str, sessions_root: str = "~/.codex/sessions"
     return None
 
 
+def detect_tmux_session(fg_pid: int, args: list[str]) -> list[str]:
+    for i, arg in enumerate(args):
+        if arg in ("-t", "-s") and i + 1 < len(args):
+            return ["tmux", "attach-session", "-t", args[i + 1]]
+    if fg_pid > 0:
+        try:
+            out = subprocess.check_output(
+                ["tmux", "list-clients", "-F", "#{client_pid} #{session_name}"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            for line in out.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) == fg_pid:
+                    return ["tmux", "attach-session", "-t", parts[1]]
+        except Exception:
+            pass
+    return ["tmux", "attach-session"]
+
+
+def detect_zellij_session(fg_pid: int, args: list[str]) -> list[str]:
+    for i, arg in enumerate(args):
+        if arg in ("attach", "-s", "--session") and i + 1 < len(args) and not args[i + 1].startswith("-"):
+            return ["zellij", "attach", args[i + 1]]
+    if fg_pid > 0:
+        try:
+            with open(f"/proc/{fg_pid}/environ", "rb") as fh:
+                for entry in fh.read().split(b"\x00"):
+                    if entry.startswith(b"ZELLIJ_SESSION_NAME="):
+                        name = entry.split(b"=", 1)[1].decode("utf-8", "replace").strip()
+                        if name:
+                            return ["zellij", "attach", name]
+        except Exception:
+            pass
+    return ["zellij", "attach"]
+
+
 def parse_resume_command(
     args: list[str],
     cwd: str,
@@ -238,6 +276,13 @@ def parse_resume_command(
         if uid:
             return ["codex", "resume", uid]
         return ["codex", "resume", "--last"]
+
+    # tmux / zellij
+    if "tmux" in allowed and exe == "tmux":
+        return detect_tmux_session(fg_pid, args)
+
+    if "zellij" in allowed and exe == "zellij":
+        return detect_zellij_session(fg_pid, args)
 
     # SSH / Mosh / other configured interactive commands
     if exe in allowed:

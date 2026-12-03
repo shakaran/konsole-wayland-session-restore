@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Quick snapshot picker for KRunner / Plasma launcher or terminal.
+# Uses kdialog when available in a graphical session, otherwise falls back to terminal selection.
+
+BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOAD_BIN="${BIN_DIR}/konsole-load"
+SAVE_BIN="${BIN_DIR}/konsole-save"
+
+list_names() {
+  "$LOAD_BIN" --list | awk -F: '!/\(not saved\)/ {print $1}'
+}
+
+if command -v kdialog >/dev/null 2>&1 && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
+  mapfile -t names < <(list_names)
+  if [ "${#names[@]}" -eq 0 ]; then
+    kdialog --sorry "No saved Konsole sessions found."
+    exit 0
+  fi
+
+  menu_args=()
+  for n in "${names[@]}"; do
+    menu_args+=("$n" "$n")
+  done
+  menu_args+=("__save_new__" "+ Save current session as new snapshot...")
+
+  choice="$(kdialog --title "Konsole Session Restore" --menu "Select a session to restore:" "${menu_args[@]}")" || exit 0
+  if [ "$choice" = "__save_new__" ]; then
+    new_name="$(kdialog --title "Save Snapshot" --inputbox "Snapshot name (letters, digits, - or _):")" || exit 0
+    [ -n "$new_name" ] && "$SAVE_BIN" --name "$new_name" && kdialog --passivepopup "Saved snapshot '$new_name'" 3
+  elif [ "$choice" = "default" ]; then
+    "$LOAD_BIN" --force
+  else
+    "$LOAD_BIN" --name "$choice"
+  fi
+  exit 0
+fi
+
+if command -v fzf >/dev/null 2>&1; then
+  choice="$(list_names | fzf --prompt="Restore Konsole session> ")" || exit 0
+else
+  mapfile -t names < <(list_names)
+  if [ "${#names[@]}" -eq 0 ]; then
+    echo "No saved Konsole sessions found."
+    exit 0
+  fi
+  select choice in "${names[@]}"; do
+    [ -n "${choice:-}" ] && break
+  done
+fi
+
+if [ "${choice:-}" = "default" ]; then
+  "$LOAD_BIN" --force
+elif [ -n "${choice:-}" ]; then
+  "$LOAD_BIN" --name "$choice"
+fi

@@ -53,6 +53,20 @@ def test_parse_resume_command_ssh_and_mosh():
     assert konsole_save.parse_resume_command(["mosh", "user@host"], "/tmp") == ["mosh", "user@host"]
 
 
+def test_parse_resume_command_tmux_and_zellij():
+    assert konsole_save.parse_resume_command(["tmux", "attach-session", "-t", "dev"], "/tmp") == [
+        "tmux",
+        "attach-session",
+        "-t",
+        "dev",
+    ]
+    assert konsole_save.parse_resume_command(["zellij", "attach", "work"], "/tmp") == [
+        "zellij",
+        "attach",
+        "work",
+    ]
+
+
 def test_latest_codex_uuid_for_cwd(tmp_path):
     sess_dir = tmp_path / "2026" / "12" / "03"
     sess_dir.mkdir(parents=True)
@@ -195,3 +209,32 @@ def test_summarize_and_single_instance(tmp_path):
     konsolerc = tmp_path / "konsolerc"
     konsolerc.write_text("[KonsoleWindow]\nUseSingleInstance=true\n")
     assert konsole_load.is_single_instance_enabled(str(konsolerc)) is True
+
+    ksm = tmp_path / "ksmserverrc"
+    ksm.write_text("[General]\nexcludeApps=konsole,dolphin\n")
+    assert konsole_load.is_plasma_konsole_excluded(str(ksm)) is True
+
+
+def test_delete_snapshot_and_dry_run(tmp_path, capsys):
+    sess_dir = tmp_path / "sessions"
+    sb_dir = tmp_path / "scrollback"
+    sess_dir.mkdir()
+    (sb_dir / "work").mkdir(parents=True)
+    snap = sess_dir / "work.json"
+    snap.write_text(
+        json.dumps(
+            {
+                "saved_at": "2026-12-03T15:00:00+01:00",
+                "windows": [{"active_tab": 0, "tabs": [{"cwd": "/tmp", "command": ["htop"]}]}],
+            }
+        )
+    )
+    assert konsole_load.print_dry_run(json.loads(snap.read_text()), str(snap)) == 0
+    out = capsys.readouterr().out
+    assert "Window 1" in out
+    assert "/tmp -> htop" in out
+
+    assert konsole_load.delete_snapshot("work", sessions_dir=str(sess_dir), scrollback_root=str(sb_dir)) == 0
+    assert not snap.exists()
+    assert not (sb_dir / "work").exists()
+    assert konsole_load.delete_snapshot("missing", sessions_dir=str(sess_dir), scrollback_root=str(sb_dir)) == 1

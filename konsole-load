@@ -13,9 +13,11 @@ import time
 
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
 SESSIONS_DIR = os.path.expanduser("~/.local/state/konsole-sessions")
+SCROLLBACK_DIR = os.path.expanduser("~/.local/state/konsole-scrollback")
 TAB_INIT = os.path.expanduser("~/.local/bin/konsole-tab-init")
 CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
 KONSOLERC = os.path.expanduser("~/.config/konsolerc")
+KSMSERVERRC = os.path.expanduser("~/.config/ksmserverrc")
 DEFAULT_TITLES = {"Default", "Integrado", "Built-in"}
 NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
@@ -299,6 +301,68 @@ def is_single_instance_enabled(konsolerc_path: str = KONSOLERC) -> bool:
         return False
 
 
+def is_plasma_konsole_excluded(ksmserverrc_path: str = KSMSERVERRC) -> bool:
+    if not os.path.isfile(ksmserverrc_path):
+        return False
+    try:
+        with open(ksmserverrc_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("excludeApps="):
+                    apps = [a.strip() for a in line.split("=", 1)[1].split(",")]
+                    return "konsole" in apps or "org.kde.konsole" in apps
+    except Exception:
+        pass
+    return False
+
+
+def delete_snapshot(
+    name: str,
+    sessions_dir: str = SESSIONS_DIR,
+    scrollback_root: str = SCROLLBACK_DIR,
+) -> int:
+    if not NAME_RE.match(name):
+        print(f"Invalid snapshot name '{name}'. Use only letters, digits, '-' or '_'.", file=sys.stderr)
+        return 2
+    state_file = os.path.join(sessions_dir, f"{name}.json")
+    bak_file = f"{state_file}.bak"
+    sb_dir = os.path.join(scrollback_root, name)
+    removed = False
+    for path in (state_file, bak_file):
+        if os.path.isfile(path):
+            os.unlink(path)
+            removed = True
+    if os.path.isdir(sb_dir):
+        shutil.rmtree(sb_dir, ignore_errors=True)
+        removed = True
+    if not removed:
+        print(f"Snapshot '{name}' not found.", file=sys.stderr)
+        return 1
+    print(f"Deleted snapshot '{name}'.")
+    return 0
+
+
+def print_dry_run(data: dict, state_file: str) -> int:
+    print(f"Dry run for: {state_file} (saved_at: {data.get('saved_at', 'unknown')})")
+    for win_idx, win_data in enumerate(data.get("windows", [])):
+        tabs = win_data.get("tabs", [])
+        active = win_data.get("active_tab", 0)
+        print(f"\nWindow {win_idx + 1} ({len(tabs)} tab(s), active_tab={active}):")
+        for tab_idx, tab in enumerate(tabs):
+            mark = "*" if tab_idx == active else " "
+            cwd = tab.get("cwd", "~")
+            cmd = " ".join(tab.get("command", [])) or "shell"
+            extras = []
+            if tab.get("venv"):
+                extras.append(f"venv={tab['venv']}")
+            if tab.get("conda_prefix"):
+                extras.append(f"conda={tab['conda_prefix']}")
+            if tab.get("scrollback_file"):
+                extras.append("scrollback")
+            extra_str = f" [{', '.join(extras)}]" if extras else ""
+            print(f"  {mark} Tab {tab_idx + 1}: {cwd} -> {cmd}{extra_str}")
+    return 0
+
+
 def run_status_doctor() -> int:
     print("== Konsole Wayland Session Restore Status ==")
     info = summarize_state_file(STATE_FILE)
@@ -317,6 +381,7 @@ def run_status_doctor() -> int:
     print(f"  konsole                   : {shutil.which('konsole') or 'MISSING'}")
     print(f"  konsole-tab-init          : {TAB_INIT if os.access(TAB_INIT, os.X_OK) else 'MISSING'}")
     print(f"  konsolerc SingleInstance  : {'enabled' if is_single_instance_enabled() else 'disabled'}")
+    print(f"  Plasma excludeApps konsole: {'yes' if is_plasma_konsole_excluded() else 'no (Plasma may open 1 extra blank tab)'}")
     print(f"  konsole-session-save.timer: {check_systemd_unit('konsole-session-save.timer')}")
     print(f"  konsole-session-restore   : {check_systemd_unit('konsole-session-restore.service')}")
     print(f"  Boot restore marker       : {'present' if os.path.exists(marker_path()) else 'absent'}")
@@ -331,12 +396,16 @@ def main() -> int:
     parser.add_argument(
         "--status", "--doctor", action="store_true", help="Show saved session summary and health checks."
     )
+    parser.add_argument("--delete", metavar="NAME", help="Delete a named snapshot and its scrollback.")
+    parser.add_argument("--dry-run", action="store_true", help="Preview what would be restored without opening Konsole.")
     args = parser.parse_args()
 
     if args.list:
         return list_snapshots()
     if args.status:
         return run_status_doctor()
+    if args.delete:
+        return delete_snapshot(args.delete)
 
     try:
         state_file = resolve_state_file(args.name)
@@ -363,6 +432,9 @@ def main() -> int:
         windows = data.get("windows", [])
         if not windows:
             return 0
+
+        if args.dry_run:
+            return print_dry_run(data, state_file)
 
         default_titles = load_default_titles()
         services = get_konsole_services() if force_open else wait_for_plasma_konsole()

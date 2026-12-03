@@ -10,8 +10,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install tools
@@ -19,6 +19,6 @@ jobs:
       - name: Lint with ruff
         run: ruff check konsole-save konsole-load konsole-tab-init tests/
       - name: Syntax check shell scripts
-        run: bash -n install.sh uninstall.sh
+        run: bash -n install.sh uninstall.sh konsole-session-picker
       - name: Run unit tests
         run: pytest -v

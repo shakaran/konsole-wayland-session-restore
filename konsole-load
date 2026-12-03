@@ -381,7 +381,8 @@ def run_status_doctor() -> int:
     print(f"  konsole                   : {shutil.which('konsole') or 'MISSING'}")
     print(f"  konsole-tab-init          : {TAB_INIT if os.access(TAB_INIT, os.X_OK) else 'MISSING'}")
     print(f"  konsolerc SingleInstance  : {'enabled' if is_single_instance_enabled() else 'disabled'}")
-    print(f"  Plasma excludeApps konsole: {'yes' if is_plasma_konsole_excluded() else 'no (Plasma may open 1 extra blank tab)'}")
+    exclude_status = "yes" if is_plasma_konsole_excluded() else "no (Plasma may open 1 extra blank tab)"
+    print(f"  Plasma excludeApps konsole: {exclude_status}")
     print(f"  konsole-session-save.timer: {check_systemd_unit('konsole-session-save.timer')}")
     print(f"  konsole-session-restore   : {check_systemd_unit('konsole-session-restore.service')}")
     print(f"  Boot restore marker       : {'present' if os.path.exists(marker_path()) else 'absent'}")
@@ -397,7 +398,9 @@ def main() -> int:
         "--status", "--doctor", action="store_true", help="Show saved session summary and health checks."
     )
     parser.add_argument("--delete", metavar="NAME", help="Delete a named snapshot and its scrollback.")
-    parser.add_argument("--dry-run", action="store_true", help="Preview what would be restored without opening Konsole.")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Preview what would be restored without opening Konsole."
+    )
     args = parser.parse_args()
 
     if args.list:

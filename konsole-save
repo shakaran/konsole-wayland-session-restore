@@ -20,7 +20,9 @@ CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
 DEFAULT_CONFIG = {
     "save_scrollback": True,
     "max_scrollback_lines": 2000,
-    "restore_commands": ["agy", "claude", "claude-work", "codex", "tmux", "zellij", "ssh", "mosh", "htop", "btop", "top"],
+    "restore_commands": [
+        "agy", "claude", "claude-work", "codex", "tmux", "zellij", "ssh", "mosh", "htop", "btop", "top",
+    ],
     "default_tab_titles": ["Default", "Integrado", "Built-in"],
 }
 

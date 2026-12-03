@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save all open KDE Konsole windows, tabs, working directories, scrollback, and AI CLI sessions."""
+"""Save all open KDE Konsole windows, tabs, working directories, scrollback, and commands."""
 
 import glob
 import json
@@ -14,9 +14,29 @@ from datetime import datetime, timezone
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
 BACKUP_FILE = os.path.expanduser("~/.local/state/konsole-session.json.bak")
 SCROLLBACK_DIR = os.path.expanduser("~/.local/state/konsole-scrollback")
-MAX_SCROLLBACK_LINES = 2000
+CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
+
+DEFAULT_CONFIG = {
+    "save_scrollback": True,
+    "max_scrollback_lines": 2000,
+    "restore_commands": ["agy", "claude", "claude-work", "codex", "htop", "btop", "top"],
+    "default_tab_titles": ["Default", "Integrado", "Built-in"],
+}
 
 UUID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
+
+
+def load_config(config_path: str = CONFIG_FILE) -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    if os.path.isfile(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as fh:
+                user_cfg = json.load(fh)
+            if isinstance(user_cfg, dict):
+                cfg.update(user_cfg)
+        except Exception:
+            pass
+    return cfg
 
 
 def marker_path() -> str:
@@ -104,7 +124,101 @@ def latest_claude_uuid(base_dir: str, cwd: str) -> str | None:
     return m.group(1) if m else None
 
 
-def detect_resume_command(shell_pid_str: str, fg_pid_str: str, cwd: str) -> list[str]:
+def latest_codex_uuid_for_cwd(cwd: str, sessions_root: str = "~/.codex/sessions") -> str | None:
+    root = os.path.expanduser(sessions_root)
+    if not os.path.isdir(root):
+        return None
+    files = glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True)
+    if not files:
+        return None
+    files.sort(key=os.path.getmtime, reverse=True)
+    norm_cwd = os.path.realpath(cwd) if os.path.isdir(cwd) else cwd
+    for path in files[:30]:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                for i, line in enumerate(fh):
+                    if i > 10:
+                        break
+                    obj = json.loads(line)
+                    payload = obj.get("payload", {})
+                    if isinstance(payload, dict) and payload.get("cwd"):
+                        sess_cwd = payload["cwd"]
+                        if sess_cwd == cwd or sess_cwd == norm_cwd:
+                            m = UUID_RE.search(os.path.basename(path))
+                            if m:
+                                return m.group(1)
+                        break
+        except Exception:
+            continue
+    return None
+
+
+def parse_resume_command(
+    args: list[str],
+    cwd: str,
+    fg_pid: int = 0,
+    restore_commands: list[str] | None = None,
+) -> list[str]:
+    if not args:
+        return []
+
+    allowed = set(restore_commands if restore_commands is not None else DEFAULT_CONFIG["restore_commands"])
+    exe = os.path.basename(args[0])
+    joined = " ".join(args)
+
+    # Antigravity CLI (agy)
+    if "agy" in allowed and (exe == "agy" or "/agy" in args[0]):
+        for arg in args:
+            if arg.startswith("--conversation="):
+                return ["agy", arg]
+        return ["agy", "--continue"]
+
+    # Claude Code / claude-work
+    if "claude-work" in allowed and "claude-work" in joined:
+        for i, arg in enumerate(args):
+            if arg in ("--resume", "-r") and i + 1 < len(args):
+                return ["claude-work", "--resume", args[i + 1]]
+        uid = (find_open_jsonl_uuid(fg_pid, ".claude-work") if fg_pid > 0 else None) or latest_claude_uuid(
+            "~/.claude-work", cwd
+        )
+        if uid:
+            return ["claude-work", "--resume", uid]
+        return ["claude-work", "--continue"]
+
+    if "claude" in allowed and (exe == "claude" or "/.local/share/claude/" in args[0]):
+        for i, arg in enumerate(args):
+            if arg in ("--resume", "-r") and i + 1 < len(args):
+                return ["claude", "--resume", args[i + 1]]
+        uid = (find_open_jsonl_uuid(fg_pid, ".claude") if fg_pid > 0 else None) or latest_claude_uuid(
+            "~/.claude", cwd
+        )
+        if uid:
+            return ["claude", "--resume", uid]
+        return ["claude", "--continue"]
+
+    # OpenAI Codex CLI
+    if "codex" in allowed and (exe == "codex" or "/codex" in args[0]):
+        for i, arg in enumerate(args):
+            if arg == "resume" and i + 1 < len(args) and UUID_RE.search(args[i + 1]):
+                return ["codex", "resume", args[i + 1]]
+        uid = (find_open_jsonl_uuid(fg_pid, ".codex") if fg_pid > 0 else None) or latest_codex_uuid_for_cwd(cwd)
+        if uid:
+            return ["codex", "resume", uid]
+        return ["codex", "resume", "--last"]
+
+    # Other configured interactive commands (e.g. htop, btop, nvim)
+    if exe in allowed:
+        return args
+
+    return []
+
+
+def detect_resume_command(
+    shell_pid_str: str,
+    fg_pid_str: str,
+    cwd: str,
+    restore_commands: list[str] | None = None,
+) -> list[str]:
     try:
         shell_pid = int(shell_pid_str)
         fg_pid = int(fg_pid_str)
@@ -115,52 +229,17 @@ def detect_resume_command(shell_pid_str: str, fg_pid_str: str, cwd: str) -> list
         return []
 
     args = read_cmdline(fg_pid)
-    if not args:
-        return []
-
-    exe = os.path.basename(args[0])
-    joined = " ".join(args)
-
-    # Antigravity CLI (agy)
-    if exe == "agy" or "/agy" in args[0]:
-        for arg in args:
-            if arg.startswith("--conversation="):
-                return ["agy", arg]
-        return ["agy", "--continue"]
-
-    # Claude Code / claude-work
-    if "claude-work" in joined:
-        for i, arg in enumerate(args):
-            if arg in ("--resume", "-r") and i + 1 < len(args):
-                return ["claude-work", "--resume", args[i + 1]]
-        uid = find_open_jsonl_uuid(fg_pid, ".claude-work") or latest_claude_uuid("~/.claude-work", cwd)
-        if uid:
-            return ["claude-work", "--resume", uid]
-        return ["claude-work", "--continue"]
-
-    if exe == "claude" or "/.local/share/claude/" in args[0] or "claude" == exe:
-        for i, arg in enumerate(args):
-            if arg in ("--resume", "-r") and i + 1 < len(args):
-                return ["claude", "--resume", args[i + 1]]
-        uid = find_open_jsonl_uuid(fg_pid, ".claude") or latest_claude_uuid("~/.claude", cwd)
-        if uid:
-            return ["claude", "--resume", uid]
-        return ["claude", "--continue"]
-
-    # OpenAI Codex CLI
-    if exe == "codex" or "/codex" in args[0]:
-        for i, arg in enumerate(args):
-            if arg == "resume" and i + 1 < len(args) and UUID_RE.search(args[i + 1]):
-                return ["codex", "resume", args[i + 1]]
-        uid = find_open_jsonl_uuid(fg_pid, ".codex")
-        if uid:
-            return ["codex", "resume", uid]
-        return ["codex", "resume", "--last"]
-
-    return []
+    return parse_resume_command(args, cwd, fg_pid=fg_pid, restore_commands=restore_commands)
 
 
-def save_scrollback(svc: str, session_path: str, win_idx: int, tab_idx: int) -> str:
+def save_scrollback(
+    svc: str,
+    session_path: str,
+    win_idx: int,
+    tab_idx: int,
+    max_lines: int = 2000,
+    scrollback_dir: str = SCROLLBACK_DIR,
+) -> str:
     try:
         text = subprocess.check_output(
             ["qdbus6", svc, session_path, "org.kde.konsole.Session.getAllDisplayedText", "true"],
@@ -174,18 +253,37 @@ def save_scrollback(svc: str, session_path: str, win_idx: int, tab_idx: int) -> 
     lines = text.splitlines()
     if not lines:
         return ""
-    if len(lines) > MAX_SCROLLBACK_LINES:
-        lines = lines[-MAX_SCROLLBACK_LINES:]
+    if max_lines > 0 and len(lines) > max_lines:
+        lines = lines[-max_lines:]
 
-    os.makedirs(SCROLLBACK_DIR, exist_ok=True)
-    out_path = os.path.join(SCROLLBACK_DIR, f"w{win_idx}-t{tab_idx}.txt")
+    os.makedirs(scrollback_dir, exist_ok=True)
+    out_path = os.path.join(scrollback_dir, f"w{win_idx}-t{tab_idx}.txt")
     with open(out_path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return out_path
 
 
-def collect_state() -> list[dict]:
+def prune_scrollback(active_files: set[str], scrollback_dir: str = SCROLLBACK_DIR) -> None:
+    if not os.path.isdir(scrollback_dir):
+        return
+    for entry in os.listdir(scrollback_dir):
+        if not re.match(r"^w[0-9]+-t[0-9]+\.txt$", entry):
+            continue
+        full_path = os.path.join(scrollback_dir, entry)
+        if full_path not in active_files:
+            try:
+                os.unlink(full_path)
+            except Exception:
+                pass
+
+
+def collect_state(cfg: dict) -> tuple[list[dict], set[str]]:
     windows = []
+    active_scrollback_files: set[str] = set()
+    save_sb = bool(cfg.get("save_scrollback", True))
+    max_sb_lines = int(cfg.get("max_scrollback_lines", 2000))
+    restore_commands = cfg.get("restore_commands", DEFAULT_CONFIG["restore_commands"])
+
     for svc in get_konsole_services():
         try:
             paths = qdbus(svc).splitlines()
@@ -223,10 +321,14 @@ def collect_state() -> list[dict]:
                     active_index = tab_idx
 
                 cwd = get_cwd(pid)
-                command = detect_resume_command(pid, fgpid, cwd)
-                scrollback_file = save_scrollback(svc, sp, win_idx, tab_idx)
+                command = detect_resume_command(pid, fgpid, cwd, restore_commands=restore_commands)
+                scrollback_file = ""
+                if save_sb:
+                    scrollback_file = save_scrollback(svc, sp, win_idx, tab_idx, max_lines=max_sb_lines)
+                    if scrollback_file:
+                        active_scrollback_files.add(scrollback_file)
 
-                tab_entry = {
+                tab_entry: dict = {
                     "cwd": cwd,
                     "profile": profile,
                     "title": title,
@@ -245,32 +347,41 @@ def collect_state() -> list[dict]:
                         "tabs": tabs,
                     }
                 )
-    return windows
+    return windows, active_scrollback_files
+
+
+def should_skip_overwrite(state_file: str, marker: str) -> bool:
+    if not os.path.isfile(state_file):
+        return False
+    try:
+        with open(state_file, "r", encoding="utf-8") as fh:
+            existing = json.load(fh)
+        old_tab_count = count_tabs(existing)
+    except Exception:
+        return False
+    return old_tab_count > 1 and not os.path.exists(marker)
 
 
 def main() -> int:
-    windows = collect_state()
+    cfg = load_config()
+    windows, active_scrollback_files = collect_state(cfg)
     if not windows:
         return 0
 
-    new_tab_count = sum(len(w["tabs"]) for w in windows)
+    if should_skip_overwrite(STATE_FILE, marker_path()):
+        return 0
 
+    new_tab_count = sum(len(w["tabs"]) for w in windows)
     if os.path.isfile(STATE_FILE):
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as fh:
-                existing = json.load(fh)
-            old_tab_count = count_tabs(existing)
-        except Exception:
-            old_tab_count = 0
-
-        if old_tab_count > 1 and not os.path.exists(marker_path()):
-            return 0
-
-        if old_tab_count > new_tab_count:
-            try:
+                old_tab_count = count_tabs(json.load(fh))
+            if old_tab_count > new_tab_count:
                 shutil.copy2(STATE_FILE, BACKUP_FILE)
-            except Exception:
-                pass
+        except Exception:
+            pass
+
+    prune_scrollback(active_scrollback_files)
 
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     payload = {

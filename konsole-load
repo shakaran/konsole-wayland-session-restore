@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restore saved KDE Konsole windows, tabs, scrollback text, and AI CLI sessions."""
+"""Restore saved KDE Konsole windows, tabs, active tab, titles, scrollback, and commands."""
 
 import argparse
 import json
@@ -11,6 +11,21 @@ import time
 
 STATE_FILE = os.path.expanduser("~/.local/state/konsole-session.json")
 TAB_INIT = os.path.expanduser("~/.local/bin/konsole-tab-init")
+CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
+DEFAULT_TITLES = {"Default", "Integrado", "Built-in"}
+
+
+def load_default_titles(config_path: str = CONFIG_FILE) -> set[str]:
+    titles = set(DEFAULT_TITLES)
+    if os.path.isfile(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as fh:
+                cfg = json.load(fh)
+            if isinstance(cfg, dict) and isinstance(cfg.get("default_tab_titles"), list):
+                titles.update(str(t) for t in cfg["default_tab_titles"])
+        except Exception:
+            pass
+    return titles
 
 
 def marker_path() -> str:
@@ -60,6 +75,13 @@ def get_windows(svc: str) -> list[str]:
     )
 
 
+def get_session_list(svc: str, win: str) -> list[str]:
+    try:
+        return [s for s in qdbus(svc, win, "org.kde.konsole.Window.sessionList").split() if s.isdigit()]
+    except Exception:
+        return []
+
+
 def wait_for_plasma_konsole(timeout_s: float = 3.0) -> list[str]:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -84,7 +106,14 @@ def safe_dir(path: str) -> str:
     return os.path.expanduser("~")
 
 
-def build_konsole_cmd(tab: dict, saved_at: str, valid_profiles: set[str], new_tab: bool, separate: bool = False) -> list[str]:
+def build_konsole_cmd(
+    tab: dict,
+    saved_at: str,
+    valid_profiles: set[str],
+    new_tab: bool,
+    separate: bool = False,
+    tab_init_path: str = TAB_INIT,
+) -> list[str]:
     cwd = safe_dir(tab.get("cwd", ""))
     prof = tab.get("profile", "")
     scrollback = tab.get("scrollback_file", "")
@@ -99,19 +128,81 @@ def build_konsole_cmd(tab: dict, saved_at: str, valid_profiles: set[str], new_ta
     if prof and prof in valid_profiles:
         cmd.extend(["--profile", prof])
 
-    cmd.extend(["-e", TAB_INIT, scrollback, saved_at, *resume_cmd])
+    cmd.extend(["-e", tab_init_path, scrollback, saved_at, *resume_cmd])
     return cmd
 
 
-def wait_for_any_window(timeout_s: float = 15.0) -> tuple[str, str] | None:
+def wait_for_new_window(before: set[tuple[str, str]], timeout_s: float = 15.0) -> tuple[str, str] | None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         for svc in get_konsole_services():
-            wins = get_windows(svc)
-            if wins:
-                return (svc, wins[0])
-        time.sleep(0.15)
+            for win in get_windows(svc):
+                if (svc, win) not in before and get_session_list(svc, win):
+                    return (svc, win)
+        time.sleep(0.1)
     return None
+
+
+def wait_for_new_session(svc: str, win: str, before: set[str], timeout_s: float = 5.0) -> str | None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        current = get_session_list(svc, win)
+        added = [s for s in current if s not in before]
+        if added:
+            return added[-1]
+        time.sleep(0.05)
+    return None
+
+
+def maybe_set_title(svc: str, sid: str, tab: dict, default_titles: set[str]) -> None:
+    title = (tab.get("title") or "").strip()
+    prof = (tab.get("profile") or "").strip()
+    if not title or title == prof or title in default_titles:
+        return
+    try:
+        qdbus(svc, f"/Sessions/{sid}", "org.kde.konsole.Session.setTitle", "0", title)
+    except Exception:
+        pass
+
+
+def launch_tab_and_track(
+    cmd: list[str],
+    svc: str | None,
+    win: str | None,
+    tab: dict,
+    default_titles: set[str],
+) -> tuple[str | None, str | None, str | None]:
+    if svc and win:
+        before_sids = set(get_session_list(svc, win))
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        new_sid = wait_for_new_session(svc, win, before_sids)
+        if new_sid:
+            maybe_set_title(svc, new_sid, tab, default_titles)
+        return svc, win, new_sid
+
+    before_wins = {(s, w) for s in get_konsole_services() for w in get_windows(s)}
+    subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    res = wait_for_new_window(before_wins)
+    if not res:
+        return None, None, None
+    new_svc, new_win = res
+    sids = get_session_list(new_svc, new_win)
+    first_sid = sids[0] if sids else None
+    if first_sid:
+        maybe_set_title(new_svc, first_sid, tab, default_titles)
+    return new_svc, new_win, first_sid
 
 
 def main() -> int:
@@ -134,17 +225,19 @@ def main() -> int:
         if not windows:
             return 0
 
+        default_titles = load_default_titles()
         services = get_konsole_services() if args.force else wait_for_plasma_konsole()
 
+        existing_win: tuple[str, str] | None = None
         if services and not args.force:
             all_wins = [(svc, win) for svc in services for win in get_windows(svc)]
             if len(all_wins) > 1:
                 return 0
             if len(all_wins) == 1:
                 svc, win = all_wins[0]
-                slist = qdbus(svc, win, "org.kde.konsole.Window.sessionList").split()
-                if len(slist) > 1:
+                if len(get_session_list(svc, win)) > 1:
                     return 0
+                existing_win = (svc, win)
 
         valid_profiles: set[str] = set()
         if services:
@@ -157,9 +250,16 @@ def main() -> int:
             if not tabs:
                 continue
 
-            # If Plasma already opened a 1-tab window, --new-tab appends into it when UseSingleInstance=true.
-            first_is_new_tab = bool(services) and win_idx == 0 and not args.force
-            first_separate = win_idx > 0 or args.force
+            created_sids: list[str] = []
+
+            if win_idx == 0 and existing_win is not None:
+                target_svc, target_win = existing_win
+                first_is_new_tab = True
+                first_separate = False
+            else:
+                target_svc, target_win = None, None
+                first_is_new_tab = False
+                first_separate = win_idx > 0 or args.force
 
             cmd0 = build_konsole_cmd(
                 tabs[0],
@@ -168,22 +268,14 @@ def main() -> int:
                 new_tab=first_is_new_tab,
                 separate=first_separate,
             )
-            subprocess.Popen(
-                cmd0,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
+            target_svc, target_win, sid0 = launch_tab_and_track(
+                cmd0, target_svc, target_win, tabs[0], default_titles
             )
+            if sid0:
+                created_sids.append(sid0)
 
-            if not services:
-                res = wait_for_any_window()
-                if res:
-                    svc, win = res
-                    services = [svc]
-                    valid_profiles = get_valid_profiles(svc, win)
-            else:
-                time.sleep(0.4)
+            if target_svc and target_win and not valid_profiles:
+                valid_profiles = get_valid_profiles(target_svc, target_win)
 
             for tab in tabs[1:]:
                 cmd = build_konsole_cmd(
@@ -193,14 +285,26 @@ def main() -> int:
                     new_tab=True,
                     separate=False,
                 )
-                subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                time.sleep(0.25)
+                _, _, sid = launch_tab_and_track(cmd, target_svc, target_win, tab, default_titles)
+                if sid:
+                    created_sids.append(sid)
+
+            active_idx = win_data.get("active_tab", 0)
+            if (
+                target_svc
+                and target_win
+                and isinstance(active_idx, int)
+                and 0 <= active_idx < len(created_sids)
+            ):
+                try:
+                    qdbus(
+                        target_svc,
+                        target_win,
+                        "org.kde.konsole.Window.setCurrentSession",
+                        created_sids[active_idx],
+                    )
+                except Exception:
+                    pass
 
         return 0
     finally:

@@ -1,21 +1,31 @@
 # Konsole Wayland Session Restore
 
-Save and restore KDE Konsole windows, open tabs, active tab selection, profiles, and working directories across reboots and logouts on **KDE Plasma 6 + Wayland**.
+Save and restore KDE Konsole windows, open tabs, active tab selection, custom tab titles, profiles, working directories, scrollback text, and active AI CLI / interactive commands across reboots and logouts on **KDE Plasma 6 + Wayland**.
 
 ## Why this exists
 
 On KDE Plasma 6 under Wayland, native session restoration (`plasmasessionrestorestaterc`) only relaunches `org.kde.konsole.desktop` with a single empty tab. Tools built for X11 (such as `wmctrl`, `xwininfo`, or `xprop`) cannot inspect or manage native Wayland Konsole windows.
 
-This project uses Konsole's official D-Bus interface (`qdbus6`) and `/proc/<pid>/cwd` to:
+Additionally, Konsole 25+ disables security-sensitive D-Bus methods (`Session.sendText`, `Session.runCommand`) by default. This tool works **without** enabling those D-Bus methods.
 
-1. **Save** all open Konsole windows, tabs, active tab index, profiles, and working directories to `~/.local/state/konsole-session.json`.
-2. **Auto-save every 60 seconds** via a `systemd --user` timer so unexpected freezes or reboots lose at most one minute of tab changes, and never overwrite a valid saved state with an empty one if Konsole is already closed.
-3. **Restore on login** via a `systemd --user` service (`graphical-session.target`), reusing Plasma's initial blank Konsole window if one was opened, and **save on logout** via `ExecStop`.
+## How it works
+
+1. **Save (`konsole-save`)**:
+   - Reads all open Konsole windows and tabs via `qdbus6` and `/proc/<pid>/cwd`.
+   - Captures terminal scrollback text via `Session.getAllDisplayedText` into `~/.local/state/konsole-scrollback/w<win>-t<tab>.txt` and prunes stale scrollback files.
+   - Detects active foreground commands configured in `restore_commands` (including `agy`, `claude`, `codex` with their session IDs, plus interactive tools like `htop` or `btop`).
+   - Writes `~/.local/state/konsole-session.json` atomically.
+   - Auto-saves every 60 seconds via `konsole-session-save.timer` and on logout via `ExecStop`.
+   - Never overwrites a saved multi-tab session before `konsole-load` has run on the current boot (`$XDG_RUNTIME_DIR/konsole-session-restored`), and keeps a `.bak` copy when tab count decreases.
+2. **Restore (`konsole-load` + `konsole-tab-init`)**:
+   - Runs on login (`WantedBy=default.target`, `After=plasma-workspace.target xdg-desktop-autostart.target`).
+   - Uses `konsole --new-tab` (with `UseSingleInstance=true` in `konsolerc`) and `konsole-tab-init` to replay saved scrollback text, resume any saved command, and drop into an interactive shell in the original directory.
+   - Restores custom tab titles (`Session.setTitle`) and focuses the saved `active_tab` (`Window.setCurrentSession`).
 
 ## Requirements
 
-- KDE Plasma 6 + Konsole (with `qdbus6` in `PATH`)
-- Python 3.9+
+- KDE Plasma 6 + Konsole (with `qdbus6` and `kwriteconfig6` in `PATH`)
+- Python 3.10+
 - `systemd --user`
 
 ## Installation
@@ -27,15 +37,29 @@ cd konsole-wayland-session-restore
 ```
 
 What `install.sh` does:
-- Installs `konsole-save` and `konsole-load` into `~/.local/bin/`
+- Installs `konsole-save`, `konsole-load`, and `konsole-tab-init` into `~/.local/bin/`
 - Installs systemd user units into `~/.config/systemd/user/`
+- Enables `UseSingleInstance=true` under `[KonsoleWindow]` in `~/.config/konsolerc` (takes effect on next Konsole launch)
 - Enables and starts `konsole-session-save.timer` and `konsole-session-restore.service`
 
 Make sure `~/.local/bin` is in your `PATH` if you want to run `konsole-save` or `konsole-load` manually.
 
-## Usage
+> **Tip (KDE Plasma Desktop Session):** If Plasma's own session restore opens an extra blank Konsole tab on login, add `konsole` to **System Settings -> Session -> Desktop Session -> Ignored applications** so `konsole-load` opens the exact saved window cleanly.
 
-Saving and restoring happen automatically, but you can also trigger them manually:
+## Optional Configuration
+
+Create `~/.config/konsole-session-restore.json` to override defaults:
+
+```json
+{
+  "save_scrollback": true,
+  "max_scrollback_lines": 2000,
+  "restore_commands": ["agy", "claude", "codex", "htop", "btop", "top"],
+  "default_tab_titles": ["Default", "Integrado", "Built-in"]
+}
+```
+
+## Usage
 
 ```bash
 # Save current Konsole windows and tabs immediately
@@ -52,7 +76,7 @@ konsole-load --force
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "saved_at": "2026-12-03T10:00:00+00:00",
   "windows": [
     {
@@ -61,17 +85,27 @@ konsole-load --force
         {
           "cwd": "/home/user/projects/backend",
           "profile": "Default",
-          "title": "Default"
+          "title": "backend-api",
+          "scrollback_file": "/home/user/.local/state/konsole-scrollback/w0-t0.txt"
         },
         {
           "cwd": "/home/user/projects/frontend",
           "profile": "Default",
-          "title": "Default"
+          "title": "Default",
+          "command": ["codex", "resume", "01a23baa-0000-0000-0000-000000000000"],
+          "scrollback_file": "/home/user/.local/state/konsole-scrollback/w0-t1.txt"
         }
       ]
     }
   ]
 }
+```
+
+## Testing & Verification
+
+```bash
+pytest
+systemd-analyze --user verify ~/.config/systemd/user/konsole-session-*.service ~/.config/systemd/user/konsole-session-save.timer
 ```
 
 ## Checking status and logs

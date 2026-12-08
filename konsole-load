@@ -97,6 +97,35 @@ def get_session_list(svc: str, win: str) -> list[str]:
         return []
 
 
+def ensure_display_env(timeout_s: float = 30.0) -> bool:
+    """Ensure WAYLAND_DISPLAY or DISPLAY is available in os.environ before launching Konsole."""
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
+        return True
+
+    wanted = ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "QT_QPA_PLATFORM")
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            out = subprocess.check_output(
+                ["systemctl", "--user", "show-environment"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            for line in out.splitlines():
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k in wanted and v:
+                    os.environ[k] = v
+            if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
 def wait_for_plasma_konsole(timeout_s: float = 3.0) -> list[str]:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -417,12 +446,14 @@ def main() -> int:
         return 2
 
     force_open = args.force or bool(args.name)
+    should_mark = False
 
     try:
         if not os.path.isfile(state_file):
             if args.name:
                 print(f"Snapshot '{args.name}' not found at {state_file}", file=sys.stderr)
                 return 1
+            should_mark = True
             return 0
 
         try:
@@ -434,10 +465,15 @@ def main() -> int:
         saved_at = data.get("saved_at", "")
         windows = data.get("windows", [])
         if not windows:
+            should_mark = True
             return 0
 
         if args.dry_run:
             return print_dry_run(data, state_file)
+
+        if not ensure_display_env():
+            print("No WAYLAND_DISPLAY or DISPLAY available; skipping Konsole restore.", file=sys.stderr)
+            return 1
 
         default_titles = load_default_titles()
         services = get_konsole_services() if force_open else wait_for_plasma_konsole()
@@ -446,10 +482,12 @@ def main() -> int:
         if services and not force_open:
             all_wins = [(svc, win) for svc in services for win in get_windows(svc)]
             if len(all_wins) > 1:
+                should_mark = True
                 return 0
             if len(all_wins) == 1:
                 svc, win = all_wins[0]
                 if len(get_session_list(svc, win)) > 1:
+                    should_mark = True
                     return 0
                 existing_win = (svc, win)
 
@@ -459,6 +497,7 @@ def main() -> int:
             if wins0:
                 valid_profiles = get_valid_profiles(services[0], wins0[0])
 
+        restored_tabs = 0
         for win_idx, win_data in enumerate(windows):
             tabs = win_data.get("tabs", [])
             if not tabs:
@@ -487,6 +526,7 @@ def main() -> int:
             )
             if sid0:
                 created_sids.append(sid0)
+                restored_tabs += 1
 
             if target_svc and target_win and not valid_profiles:
                 valid_profiles = get_valid_profiles(target_svc, target_win)
@@ -502,6 +542,7 @@ def main() -> int:
                 _, _, sid = launch_tab_and_track(cmd, target_svc, target_win, tab, default_titles)
                 if sid:
                     created_sids.append(sid)
+                    restored_tabs += 1
 
             active_idx = win_data.get("active_tab", 0)
             if (
@@ -520,9 +561,10 @@ def main() -> int:
                 except Exception:
                     pass
 
-        return 0
+        should_mark = restored_tabs > 0
+        return 0 if restored_tabs > 0 else 1
     finally:
-        if not args.name:
+        if not args.name and should_mark:
             write_marker()
 
 

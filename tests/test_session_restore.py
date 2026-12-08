@@ -33,6 +33,15 @@ def test_parse_resume_command_agy():
     assert konsole_save.parse_resume_command(["/usr/bin/agy"], "/tmp") == ["agy", "--continue"]
 
 
+def test_detect_resume_command_through_konsole_tab_init():
+    uid = "98ac55f1-51d2-48f7-96d3-c9e783863a31"
+    wrapper_cmd = ["python3", "/home/user/.local/bin/konsole-tab-init", "--", "agy", f"--conversation={uid}"]
+    with mock.patch.object(konsole_save, "read_cmdline", return_value=wrapper_cmd):
+        with mock.patch.object(konsole_save, "find_child_pids", return_value=[]):
+            res = konsole_save.detect_resume_command("42", "42", "/tmp")
+    assert res == ["agy", f"--conversation={uid}"]
+
+
 def test_parse_resume_command_claude_and_codex(tmp_path):
     uid = "01a23baa-b742-79e3-aa98-984fdcba9f3f"
     assert konsole_save.parse_resume_command(

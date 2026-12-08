@@ -315,6 +315,18 @@ def parse_resume_command(
     return []
 
 
+def find_child_pids(pid: int) -> list[int]:
+    children: list[int] = []
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children", "r", encoding="utf-8") as fh:
+            for tok in fh.read().split():
+                if tok.isdigit():
+                    children.append(int(tok))
+    except Exception:
+        pass
+    return children
+
+
 def detect_resume_command(
     shell_pid_str: str,
     fg_pid_str: str,
@@ -327,10 +339,29 @@ def detect_resume_command(
     except Exception:
         return []
 
-    if fg_pid <= 0 or fg_pid == shell_pid:
+    if fg_pid <= 0:
         return []
 
     args = read_cmdline(fg_pid)
+    if not args:
+        return []
+
+    # When a tab was launched via konsole-tab-init, konsole-tab-init stays in the
+    # same foreground process group as its child (so fg_pid == shell_pid).
+    if any(os.path.basename(a) == "konsole-tab-init" for a in args[:2]):
+        for child_pid in find_child_pids(fg_pid):
+            child_args = read_cmdline(child_pid)
+            res = parse_resume_command(child_args, cwd, fg_pid=child_pid, restore_commands=restore_commands)
+            if res:
+                return res
+        if "--" in args:
+            idx = args.index("--")
+            return parse_resume_command(args[idx + 1 :], cwd, fg_pid=0, restore_commands=restore_commands)
+        return []
+
+    if fg_pid == shell_pid:
+        return []
+
     return parse_resume_command(args, cwd, fg_pid=fg_pid, restore_commands=restore_commands)
 
 

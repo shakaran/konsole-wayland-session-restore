@@ -126,6 +126,25 @@ def read_env_vars(pid_str: str) -> dict[str, str]:
     return result
 
 
+def find_open_agy_uuid(pid: int) -> str | None:
+    fd_dir = f"/proc/{pid}/fd"
+    try:
+        for entry in os.listdir(fd_dir):
+            try:
+                target = os.readlink(os.path.join(fd_dir, entry))
+                if "antigravity-cli" in target and (
+                    target.endswith(".lock") or target.endswith(".db")
+                ):
+                    m = UUID_RE.search(os.path.basename(target))
+                    if m:
+                        return m.group(1)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
 def find_open_jsonl_uuid(pid: int, path_hint: str) -> str | None:
     fd_dir = f"/proc/{pid}/fd"
     try:
@@ -244,6 +263,9 @@ def parse_resume_command(
         for arg in args:
             if arg.startswith("--conversation="):
                 return ["agy", arg]
+        uid = find_open_agy_uuid(fg_pid) if fg_pid > 0 else None
+        if uid:
+            return ["agy", f"--conversation={uid}"]
         return ["agy", "--continue"]
 
     # Claude Code / claude-work

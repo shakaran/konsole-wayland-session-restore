@@ -59,8 +59,9 @@ def write_marker() -> None:
 
 
 def qdbus(*args: str) -> str:
+    qdbus6 = shutil.which('qdbus6') or shutil.which('qdbus-qt6')
     return subprocess.check_output(
-        ["qdbus6", *args],
+        [qdbus6, *args],
         text=True,
         stderr=subprocess.DEVNULL,
         timeout=5,
@@ -406,7 +407,7 @@ def run_status_doctor() -> int:
         print(f"State file: {STATE_FILE} (missing)")
 
     print("\n== Health Checks ==")
-    print(f"  qdbus6                    : {shutil.which('qdbus6') or 'MISSING'}")
+    print(f"  qdbus6                    : {shutil.which('qdbus6') or shutil.which('qdbus-qt6') or 'MISSING'}")
     print(f"  konsole                   : {shutil.which('konsole') or 'MISSING'}")
     print(f"  konsole-tab-init          : {TAB_INIT if os.access(TAB_INIT, os.X_OK) else 'MISSING'}")
     print(f"  konsolerc SingleInstance  : {'enabled' if is_single_instance_enabled() else 'disabled'}")

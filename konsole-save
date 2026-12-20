@@ -65,8 +65,9 @@ def count_tabs(data: dict) -> int:
 
 
 def qdbus(*args: str) -> str:
+    qdbus6 = shutil.which('qdbus6') or shutil.which('qdbus-qt6')
     return subprocess.check_output(
-        ["qdbus6", *args],
+        [qdbus6, *args],
         text=True,
         stderr=subprocess.DEVNULL,
         timeout=5,
@@ -377,12 +378,7 @@ def save_scrollback(
     scrollback_dir: str = SCROLLBACK_DIR,
 ) -> str:
     try:
-        text = subprocess.check_output(
-            ["qdbus6", svc, session_path, "org.kde.konsole.Session.getAllDisplayedText", "true"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
+        text = qdbus(svc, session_path, "org.kde.konsole.Session.getAllDisplayedText", "true")
     except Exception:
         return ""
 

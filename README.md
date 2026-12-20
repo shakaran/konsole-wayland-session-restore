@@ -33,7 +33,7 @@ Additionally, Konsole 25+ disables security-sensitive D-Bus methods (`Session.se
 ## How it works
 
 1. **Save (`konsole-save`)**:
-   - Reads all open Konsole windows and tabs via `qdbus6` and `/proc/<pid>/cwd`.
+   - Reads all open Konsole windows and tabs via `qdbus6`/`qdbus-qt6` and `/proc/<pid>/cwd`.
    - Captures terminal scrollback text via `Session.getAllDisplayedText` into `~/.local/state/konsole-scrollback/w<win>-t<tab>.txt` and prunes stale scrollback files.
    - Detects active foreground commands configured in `restore_commands` (including `agy`, `claude`, `codex` with their session IDs, plus interactive tools like `htop` or `btop`).
    - Writes `~/.local/state/konsole-session.json` atomically.
@@ -46,7 +46,7 @@ Additionally, Konsole 25+ disables security-sensitive D-Bus methods (`Session.se
 
 ## Requirements
 
-- KDE Plasma 6 + Konsole (with `qdbus6` and `kwriteconfig6` in `PATH`)
+- KDE Plasma 6 + Konsole (with `qdbus6` (or `qdbus-qt6`) and `kwriteconfig6` in `PATH`)
 - Python 3.10+
 - `systemd --user`
 

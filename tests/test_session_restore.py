@@ -247,3 +247,18 @@ def test_delete_snapshot_and_dry_run(tmp_path, capsys):
     assert not snap.exists()
     assert not (sb_dir / "work").exists()
     assert konsole_load.delete_snapshot("missing", sessions_dir=str(sess_dir), scrollback_root=str(sb_dir)) == 1
+
+
+def test_is_probable_crash_restart():
+    existing = {
+        "konsole_pids": [5511],
+        "windows": [{"tabs": [{"cwd": "/tmp"} for _ in range(10)]}],
+    }
+    # Same PID closing tabs is intentional, not a crash
+    assert konsole_save.is_probable_crash_restart(existing, [5511], 1) is False
+    # New PID with sudden drop (10 -> 1) is a probable crash restart
+    assert konsole_save.is_probable_crash_restart(existing, [9999], 1) is True
+    # New PID with normal tab count is not flagged
+    assert konsole_save.is_probable_crash_restart(existing, [9999], 8) is False
+    # Legacy state without konsole_pids does not trigger false positive
+    assert konsole_save.is_probable_crash_restart({"windows": existing["windows"]}, [9999], 1) is False

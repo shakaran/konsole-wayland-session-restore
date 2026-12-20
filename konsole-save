@@ -20,6 +20,9 @@ CONFIG_FILE = os.path.expanduser("~/.config/konsole-session-restore.json")
 DEFAULT_CONFIG = {
     "save_scrollback": True,
     "max_scrollback_lines": 2000,
+    "auto_restore_on_crash": True,
+    "crash_min_old_tabs": 3,
+    "crash_max_new_tabs": 2,
     "restore_commands": [
         "agy", "claude", "claude-work", "codex", "tmux", "zellij", "ssh", "mosh", "htop", "btop", "top",
     ],
@@ -410,14 +413,99 @@ def prune_scrollback(active_files: set[str], scrollback_dir: str = SCROLLBACK_DI
                 pass
 
 
-def collect_state(cfg: dict, scrollback_dir: str = SCROLLBACK_DIR) -> tuple[list[dict], set[str]]:
+def get_service_pid(svc: str) -> int | None:
+    m = re.match(r"^org\.kde\.konsole-([0-9]+)$", svc)
+    if m:
+        return int(m.group(1))
+    try:
+        out = qdbus(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.GetConnectionUnixProcessID",
+            svc,
+        )
+        return int(out) if out.isdigit() else None
+    except Exception:
+        return None
+
+
+def crash_marker_path(pids: list[int]) -> str:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    pid_tag = "-".join(str(p) for p in sorted(pids)) or "unknown"
+    return os.path.join(runtime_dir, f"konsole-crash-handled-{pid_tag}")
+
+
+def is_probable_crash_restart(
+    existing: dict,
+    current_pids: list[int],
+    new_tab_count: int,
+    cfg: dict | None = None,
+) -> bool:
+    settings = cfg if cfg is not None else DEFAULT_CONFIG
+    min_old = int(settings.get("crash_min_old_tabs", 3))
+    max_new = int(settings.get("crash_max_new_tabs", 2))
+    old_tab_count = count_tabs(existing)
+    old_pids = existing.get("konsole_pids", [])
+    if not isinstance(old_pids, list) or not old_pids or not current_pids:
+        return False
+    if old_tab_count < min_old or new_tab_count > max_new:
+        return False
+    return set(old_pids).isdisjoint(set(current_pids))
+
+
+def handle_crash_restart(current_pids: list[int], old_tabs: int, new_tabs: int, cfg: dict) -> None:
+    marker = crash_marker_path(current_pids)
+    if os.path.exists(marker):
+        return
+    try:
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write("1\n")
+    except Exception:
+        pass
+
+    msg = f"Konsole restarted ({old_tabs} -> {new_tabs} tabs). Preserved saved session."
+    print(msg, file=sys.stderr)
+
+    load_bin = shutil.which("konsole-load") or os.path.expanduser("~/.local/bin/konsole-load")
+    if cfg.get("auto_restore_on_crash", True) and os.access(load_bin, os.X_OK):
+        try:
+            subprocess.Popen(
+                [load_bin, "--into-existing"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            msg += " Auto-restoring tabs."
+        except Exception:
+            pass
+
+    if shutil.which("notify-send"):
+        try:
+            subprocess.Popen(
+                ["notify-send", "-a", "Konsole Session Restore", "Konsole session preserved", msg],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception:
+            pass
+
+
+def collect_state(cfg: dict, scrollback_dir: str = SCROLLBACK_DIR) -> tuple[list[dict], set[str], list[int]]:
     windows = []
     active_scrollback_files: set[str] = set()
+    konsole_pids: list[int] = []
     save_sb = bool(cfg.get("save_scrollback", True))
     max_sb_lines = int(cfg.get("max_scrollback_lines", 2000))
     restore_commands = cfg.get("restore_commands", DEFAULT_CONFIG["restore_commands"])
 
     for svc in get_konsole_services():
+        svc_pid = get_service_pid(svc)
+        if svc_pid is not None and svc_pid not in konsole_pids:
+            konsole_pids.append(svc_pid)
         try:
             paths = qdbus(svc).splitlines()
         except Exception:
@@ -487,7 +575,7 @@ def collect_state(cfg: dict, scrollback_dir: str = SCROLLBACK_DIR) -> tuple[list
                         "tabs": tabs,
                     }
                 )
-    return windows, active_scrollback_files
+    return windows, active_scrollback_files, sorted(konsole_pids)
 
 
 def should_skip_overwrite(state_file: str, marker: str) -> bool:
@@ -505,6 +593,7 @@ def should_skip_overwrite(state_file: str, marker: str) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Save open Konsole windows and tabs.")
     parser.add_argument("--name", help="Save to a named snapshot instead of the default session.")
+    parser.add_argument("--force", action="store_true", help="Overwrite even if Konsole appears to have restarted.")
     args = parser.parse_args()
 
     try:
@@ -514,18 +603,26 @@ def main() -> int:
         return 2
 
     cfg = load_config()
-    windows, active_scrollback_files = collect_state(cfg, scrollback_dir=scrollback_dir)
+    windows, active_scrollback_files, konsole_pids = collect_state(cfg, scrollback_dir=scrollback_dir)
     if not windows:
         return 0
 
-    if not args.name and should_skip_overwrite(state_file, marker_path()):
+    if not args.name and not args.force and should_skip_overwrite(state_file, marker_path()):
         return 0
 
     new_tab_count = sum(len(w["tabs"]) for w in windows)
     if os.path.isfile(state_file):
         try:
             with open(state_file, "r", encoding="utf-8") as fh:
-                old_tab_count = count_tabs(json.load(fh))
+                existing = json.load(fh)
+            old_tab_count = count_tabs(existing)
+            if (
+                not args.name
+                and not args.force
+                and is_probable_crash_restart(existing, konsole_pids, new_tab_count, cfg)
+            ):
+                handle_crash_restart(konsole_pids, old_tab_count, new_tab_count, cfg)
+                return 0
             if old_tab_count > new_tab_count:
                 shutil.copy2(state_file, backup_file)
         except Exception:
@@ -537,6 +634,7 @@ def main() -> int:
     payload = {
         "version": 2,
         "saved_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "konsole_pids": konsole_pids,
         "windows": windows,
     }
 

@@ -430,6 +430,11 @@ def main() -> int:
     parser.add_argument(
         "--dry-run", action="store_true", help="Preview what would be restored without opening Konsole."
     )
+    parser.add_argument(
+        "--into-existing",
+        action="store_true",
+        help="Append saved tabs into the currently open Konsole window.",
+    )
     args = parser.parse_args()
 
     if args.list:
@@ -476,10 +481,14 @@ def main() -> int:
             return 1
 
         default_titles = load_default_titles()
-        services = get_konsole_services() if force_open else wait_for_plasma_konsole()
+        services = get_konsole_services() if (force_open or args.into_existing) else wait_for_plasma_konsole()
 
         existing_win: tuple[str, str] | None = None
-        if services and not force_open:
+        if services and args.into_existing:
+            all_wins = [(svc, win) for svc in services for win in get_windows(svc)]
+            if all_wins:
+                existing_win = all_wins[0]
+        elif services and not force_open:
             all_wins = [(svc, win) for svc in services for win in get_windows(svc)]
             if len(all_wins) > 1:
                 should_mark = True

@@ -29,7 +29,7 @@ install -m 644 "${SCRIPT_DIR}/systemd/konsole-session-restore.service" "${SYSTEM
 if command -v kwriteconfig6 >/dev/null 2>&1; then
   kwriteconfig6 --file konsolerc --group KonsoleWindow --key UseSingleInstance true
   if [ "$EXCLUDE_PLASMA" -eq 1 ]; then
-    kwriteconfig6 --file ksmserverrc --group General --key excludeApps konsole
+    kwriteconfig6 --file ksmserverrc --group General --key excludeApps org.kde.konsole.desktop
   fi
 fi
 

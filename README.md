@@ -76,12 +76,12 @@ What `install.sh` does:
 - Installs `konsole-session-restore.desktop` into `~/.local/share/applications/` (for KRunner / Plasma launcher)
 - Installs systemd user units into `~/.config/systemd/user/`
 - Enables `UseSingleInstance=true` under `[KonsoleWindow]` in `~/.config/konsolerc` (takes effect on next Konsole launch)
-- With `--exclude-plasma`, sets `excludeApps=konsole` in `~/.config/ksmserverrc` so Plasma does not spawn an extra blank Konsole tab on login
+- With `--exclude-plasma`, sets `excludeApps=org.kde.konsole.desktop` in `~/.config/ksmserverrc` so Plasma does not spawn an extra blank Konsole tab on login
 - Enables and starts `konsole-session-save.timer` and `konsole-session-restore.service`
 
 Make sure `~/.local/bin` is in your `PATH` if you want to run `konsole-save` or `konsole-load` manually.
 
-> **Tip (KDE Plasma Desktop Session):** If Plasma's own session restore opens an extra blank Konsole tab on login, add `konsole` to **System Settings -> Session -> Desktop Session -> Ignored applications** so `konsole-load` opens the exact saved window cleanly.
+> **Tip (KDE Plasma Desktop Session):** If Plasma's own session restore opens an extra blank Konsole tab on login, add `org.kde.konsole.desktop` to **System Settings -> Session -> Desktop Session -> Ignored applications** so `konsole-load` opens the exact saved window cleanly.
 
 ## Optional Configuration
 
